@@ -44,6 +44,9 @@ class VoxKeyRuntime:
     def memory_path(self) -> Path:
         return self.data_dir() / "personal-memory.json"
 
+    def history_dir(self) -> Path:
+        return self.data_dir() / "history"
+
     def models_dir(self) -> Path:
         path = self.data_dir() / "models"
         path.mkdir(parents=True, exist_ok=True)
@@ -69,6 +72,7 @@ class VoxKeyRuntime:
             "start_with_windows": False,
             "sounds_enabled": True,
             "learn_from_edits": False,
+            "keep_history": False,  # opt in: save every recording and result under history
         }
 
     def load_settings(self) -> dict:

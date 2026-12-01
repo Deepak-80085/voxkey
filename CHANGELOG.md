@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Opt-in local usage history: set `"keep_history": true` in `settings.json` to save every recording (WAV) and one JSON line per use (heard text, pasted text, command, success, note, timings) under `%LOCALAPPDATA%\VoxKey\history`, and to log why a voice command failed. Off by default, local only, no auto-delete.
 - Add voice commands: hold the hotkey and say "open ..." to open apps (Slack, T3 Code, Claude, ChatGPT, WhatsApp), search a channel, chat, or thread in Slack, WhatsApp, or T3 Code, and open Terminal in a drive or a folder found by name, optionally running Claude Code. Anything else types as before. Searches type only into a search box confirmed through UI Automation. Open built-in websites (YouTube, YouTube Music, GitHub, Gmail, Google Meet) or websites you save on **Personal memory → Websites** in a new Chrome window, in the Chrome profile picked by an account phrase ("my account", "Sam work account") or by `default_account`; profiles are found from Chrome's `Local State`. Settings, saved websites, and Chrome profiles are read on every command.
 
 - Voice command "close <app>" (for example "close Slack", "close the T3 Code app"): asks the app's window to close like its X button, so "save changes?" prompts still appear. Whole sentence and known apps only; never Chrome, Terminal, or VoxKey; shows "<App> isn't open" otherwise.

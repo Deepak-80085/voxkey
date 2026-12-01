@@ -59,11 +59,12 @@ Add personal names to `%LOCALAPPDATA%\VoxKey\settings.json`. All keys are option
   "orgs": {"work": "example.com"},
   "workspaces": ["example"],
   "command_words": ["Acme", "Sam"],
-  "folder_roots": ["D:\\", "E:\\"]
+  "folder_roots": ["D:\\", "E:\\"],
+  "keep_history": false
 }
 ```
 
-`command_words` are extra names the speech model listens for (they are part of the prompt for every sentence). `folder_roots` limits where folders are searched; by default VoxKey indexes every fixed drive except the system drive, in memory, and refreshes the list every 15 minutes. `workspaces` lists Slack workspace names. These settings, saved websites, and Chrome's profile list are read again on every command, so changes apply without a restart. `folder_roots` is read when the folder list is rebuilt (every 15 minutes), so restart VoxKey to apply a change now.
+`command_words` are extra names the speech model listens for (they are part of the prompt for every sentence). `folder_roots` limits where folders are searched; by default VoxKey indexes every fixed drive except the system drive, in memory, and refreshes the list every 15 minutes. `workspaces` lists Slack workspace names. `keep_history` (default `false`) saves every recording and its result locally; see below. These settings, saved websites, and Chrome's profile list are read again on every command, so changes apply without a restart. `folder_roots` is read when the folder list is rebuilt (every 15 minutes), so restart VoxKey to apply a change now.
 
 Safety: VoxKey types only into a search box it has confirmed through Windows UI Automation, and only while the target window is in front. It never types into message boxes and never sends messages.
 
@@ -82,7 +83,7 @@ To test: turn on **Learn from edits** in Settings, dictate “Open git hub” in
 
 ## Diagnostics and privacy
 
-Settings and diagnostics are stored in `%LOCALAPPDATA%\VoxKey`. The latest diagnostic capture is `%LOCALAPPDATA%\VoxKey\last-dictation.wav`; delete it whenever you want. See [privacy details](docs/privacy.md).
+Settings and diagnostics are stored in `%LOCALAPPDATA%\VoxKey`. The latest diagnostic capture is `%LOCALAPPDATA%\VoxKey\last-dictation.wav`; delete it whenever you want. With `"keep_history": true` in `settings.json`, VoxKey also keeps every recording and one JSON line per use (what was heard, what was pasted, command, success, timings) in `%LOCALAPPDATA%\VoxKey\history\YYYY-MM\`. It is off by default, local only, and never deleted for you; delete the `history` folder to remove it. See [privacy details](docs/privacy.md).
 
 ## Build from source
 

@@ -25,6 +25,7 @@ from edit_learning import EditLearningWatcher
 from speech_models import SpeechModelManager
 from voxkey_events import EventBus, UiEvent
 from voxkey_ui import VoxKeyShell, create_qt_application
+from usage_history import UsageHistory
 from voxkey_controller import VoxKeyController
 from voxkey_runtime import AppState, VoxKeyRuntime
 from writing_model import TextFormatter
@@ -435,6 +436,7 @@ def main() -> None:
         speech, writer, paste=paste_polished_text, logger=logger, events=events,
         memory=memory, edit_watcher=edit_watcher, prepare_runtime=cuda_runtime.ensure_ready,
         commands=commands,
+        history=UsageHistory(runtime.history_dir(), lambda: bool(runtime.load_settings().get("keep_history")), speech, logger),
     )
     threading.Thread(target=controller.start, daemon=True).start()
     service = HoldToDictateService(controller, runtime, logger=logger, events=events)
