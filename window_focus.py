@@ -95,6 +95,35 @@ def chat_found(names, query: str) -> int | None:
         return None
     return len({r for r in rows if all(w in r for w in words)})
 
+
+_WHEN = re.compile(r"\s(?:\d{1,2}:\d{2}(?:\s?[ap]m)?|yesterday|today|monday|tuesday|wednesday|thursday|friday|saturday"
+                   r"|sunday|\d{1,2}/\d{1,2}/\d{2,4})(?:\s|$)", re.I)
+
+
+def _flat(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())  # "Sudo Sapient" = "sudosapient"
+
+
+def chat_choice(names, query: str):
+    """chat_found plus which row to open. None / 0 as chat_found; else (n, row, top). A chat row reads
+    "<name> <when> <preview>". One chat whose name equals the query (spaces, punctuation ignored) wins even when it is
+    not the top row; else the one row holding every word; else row is None (several: leave the list).
+    top = that row is the first chat row, so Enter opens it."""
+    n = chat_found(names, query)
+    if not n:
+        return n
+    section, rows = None, []
+    for r in names:
+        if r in SECTIONS:
+            section = r
+        elif section in ("Chats", "Contacts"):
+            rows.append(r)
+    name_of = lambda r: _flat(_WHEN.split(r + " ", 1)[0])
+    exact = [r for r in rows if name_of(r) == _flat(query)]
+    if len(exact) == 1:
+        return 1, exact[0], exact[0] == rows[0]
+    return (n, rows[0], True) if n == 1 else (n, None, False)
+
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -332,6 +361,26 @@ class UiaSearchBox:
             return [found.GetElement(i).CurrentName for i in range(min(found.Length, 40))]
         except Exception:
             return []
+
+    def focused_row(self, hwnd: int) -> str:
+        """Name of the element with keyboard focus inside the window; a highlighted result row reads as its name. Never raises."""
+        try:
+            e = self.automation.GetFocusedElement()
+            return e.CurrentName if self._in_window(hwnd, e) else ""
+        except Exception:
+            return ""
+
+    def _in_window(self, hwnd: int, element) -> bool:
+        return self.automation.CompareElements(element, self.automation.ElementFromHandle(hwnd)) or any(
+            self.automation.CompareElements(p, self.automation.ElementFromHandle(hwnd)) for p in self._parents(element))
+
+    def _parents(self, element):
+        walker = self.automation.RawViewWalker
+        for _ in range(40):
+            element = walker.GetParentElement(element)
+            if not element:
+                return
+            yield element
 
     def suggestions(self, hwnd: int) -> list[str]:
         """Names of the rows in Slack's search drop-down (UI Automation options of the autocomplete list)."""
