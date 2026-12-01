@@ -32,8 +32,8 @@ def site_runner(launch, state=STATE, chrome=CHROME, hwnd=77):
                          chrome_state=lambda: state, chrome_path=lambda: chrome), new_window
 
 
-def runner(apps=APPS, launch=None, focus=None, has_window=lambda name: False):
-    return CommandRunner(Mock(), start_apps=lambda: apps, launch=launch or Mock(), has_window=has_window,
+def runner(apps=APPS, launch=None, focus=None, has_window=lambda name: False, close=None, sleep=None):
+    return CommandRunner(Mock(), start_apps=lambda: apps, launch=launch or Mock(), has_window=has_window, close=close or Mock(), sleep=sleep or Mock(),
                          focus=focus or Mock(side_effect=lambda name, timeout=None: timeout != 0))
 
 
@@ -912,6 +912,19 @@ class TerminalTests(unittest.TestCase):
         runner_.run(Command("terminal", "Terminal", drive="t", words=("voxkey",)))
         self.assertIn("ms=", runner_.logger.info.call_args.args[0])
 
+    def test_close_posts_close_to_the_apps_windows_and_says_when_not_open(self):
+        close = Mock(return_value=1)
+        ok, detail = runner(close=close).run(Command("close", "Slack"))
+        self.assertEqual((ok, detail), (True, "Closed Slack"))
+        close.assert_called_once_with("Slack")
+        ok, detail = runner(close=Mock(return_value=0)).run(Command("close", "Slack"))
+        self.assertEqual((ok, detail), (False, "Slack isn't open"))
+
+    def test_sleep_calls_the_sleep_function_and_reports_failure(self):
+        sleep = Mock(return_value=True)
+        self.assertEqual(runner(sleep=sleep).run(Command("sleep")), (True, "Going to sleep"))
+        sleep.assert_called_once_with()
+        self.assertEqual(runner(sleep=Mock(return_value=False)).run(Command("sleep")), (False, "Couldn't sleep the PC"))
 
 
 if __name__ == "__main__":

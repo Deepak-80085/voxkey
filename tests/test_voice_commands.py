@@ -158,6 +158,32 @@ class VoiceCommandTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(parse(text, KNOWN), expected)
 
+    def test_close_is_whole_sentence_and_known_apps_only(self):
+        closes = {
+            "Close Slack.": "Slack", "close the T3 Code app": "T3 Code", "Close my ChatGPT": "ChatGPT",
+            "close WhatsApp application.": "WhatsApp", "Close the desktop Claude app.": "Claude",
+            "close slab": "Slack",
+        }
+        for text, name in closes.items():
+            with self.subTest(text):
+                self.assertEqual(parse(text, KNOWN), Command("close", name))
+        typed = ["Close the PR after review.", "Close the door.", "Close Slack and send it.", "Please close Slack.",
+                 "I will close Slack later.", "Close Chrome.", "Close the terminal.", "Close VoxKey.",
+                 "Close YouTube.", "Close.", "Close the roadmap channel in Slack."]
+        for text in typed:
+            with self.subTest(text):
+                self.assertIsNone(parse(text, KNOWN))
+
+    def test_sleep_is_whole_sentence(self):
+        for text in ["Put my PC to sleep.", "put the PC to sleep", "Sleep mode.", "Turn on sleep mode.", "Make my PC sleep.",
+                     "Put my computer to sleep.", "put my laptop to sleep", "Put my P.C. to sleep."]:
+            with self.subTest(text):
+                self.assertEqual(parse(text, KNOWN), Command("sleep"))
+        for text in ["I need to sleep.", "Sleep mode is broken on my laptop.", "Put my PC to sleep after the build.",
+                     "Please put my PC to sleep.", "Sleep."]:
+            with self.subTest(text):
+                self.assertIsNone(parse(text, KNOWN))
+
 
 if __name__ == "__main__":
     unittest.main()
