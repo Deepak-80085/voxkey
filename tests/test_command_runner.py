@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import command_runner
+import window_focus
 from command_runner import CommandRunner, PynputKeys, known_from
 from window_focus import EDIT_TYPES, looks_like_search
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known
@@ -282,10 +283,17 @@ class FakeApp:
 
     The search box opens only when the right shortcut arrives; text typed while it is closed
     lands in the message box (`composer`), which is what the safety checks must prevent."""
-    def __init__(self, shortcut=None, opens=True, stray="", lose_after=None, raise_on=None, echo=True):
+    def __init__(self, shortcut=None, opens=True, stray="", lose_after=None, raise_on=None, echo=True,
+                 hits=None, workspaces=("A",), stale=False, chat_names=None, near=False, late=0, stale_chats=0):
+        self.late, self.stale_chats, self.calls, self.wrong_open = late, stale_chats, 0, False  # late: Slack lists its matches only after this many looks; stale_chats: WhatsApp shows the old list this many looks
+        self.near = near  # WhatsApp lists the first chat as a near match even when a word is missing
+        self.chat_names = chat_names  # WhatsApp chats; None = every query finds one
+        self.stale = stale  # the drop-down never shows this query's list
+        self.hits, self.workspaces, self.current = hits, workspaces, 0  # hits: workspace index -> names it finds; None = finds all
         self.events, self.front, self.lose_after, self.raise_on = [], [True], lose_after, raise_on
         self.shortcut, self.opens, self.stray, self.echo = shortcut, opens, stray, echo
         self.open, self.value, self.composer, self.selected, self.released = False, "", "", False, False
+        self.switched, self.hl = [], 0
 
     def _log(self, event):
         if event == self.raise_on:
@@ -299,6 +307,9 @@ class FakeApp:
         if self.opens and names == self.shortcut:
             self.open, self.value = True, self.stray
         self.selected = names == ("ctrl", "a")
+        if names[0] == "ctrl" and names[1:].__len__() == 1 and names[1].isdigit() and int(names[1]) <= len(self.workspaces):
+            self.current = int(names[1]) - 1
+            self.switched.append(self.current)
 
     def type_char(self, char):
         self._log(("type", char))
@@ -313,11 +324,38 @@ class FakeApp:
             self.value = ""
         if name == "esc":
             self.open = False
+        if name == "down":
+            self.hl += 1
+        if name == "enter" and self.hl:
+            self.entered_on = self.focused_row(HWND)
+        if name == "enter" and self.value and self.calls < self.stale_chats:
+            self.wrong_open = True  # Enter while WhatsApp still showed the old list
 
     def release_modifiers(self):
         self.released = True
 
     # UI Automation side
+    def focus(self, hwnd):  # WhatsApp: UI Automation SetFocus opens the box; no shortcut exists
+        self._log(("focus",))
+        if self.opens and self.shortcut is None and hwnd == HWND:
+            self.open, self.value = True, self.stray
+
+    def chats(self, hwnd):
+        if not (self.open and hwnd == HWND):
+            return []
+        if self.value and self.calls < self.stale_chats:
+            self.calls += 1
+            return [self.value + " 9:00 old list"]  # the full list, no section headings, its top row holds the words
+        found = [n for n in self.chat_names or [self.value + " 12:00"]
+                 if self.near or all(w in n.casefold() for w in self.value.casefold().split())]
+        if not found:
+            return [window_focus.NO_CHATS]
+        return ["Chats", *found, "Messages", f"{self.value} in a message"]
+
+    def focused_row(self, hwnd):  # the row Down has reached: 1st press = top chat row
+        rows = self.chat_names or []
+        return rows[self.hl - 1] if 0 < self.hl <= len(rows) else ""
+
     def find(self, hwnd):
         return "BOX" if self.open and hwnd == HWND else None
 
@@ -327,17 +365,31 @@ class FakeApp:
     def same(self, hwnd, element):
         return self.find(hwnd) == element
 
+    def suggestions(self, hwnd):  # Slack's drop-down: matches, then the "Search for:" row
+        if not (self.open and hwnd == HWND):
+            return []
+        if self.stale:
+            return ["Threads"]
+        found = self.hits is None or self.value in self.hits.get(self.current, ())
+        if self.calls < self.late:
+            self.calls, found = self.calls + 1, False  # matches load a moment after "Search for:" shows
+        return (["a match"] if found else []) + [f"Search for: {self.value}"]
+
+    def title(self, hwnd):
+        return f"general - {self.workspaces[self.current]} - 1 new item - Slack"
+
 
 class SearchTests(unittest.TestCase):
-    SHORTCUTS = {"Slack": ("ctrl", "k"), "T3 Code": ("ctrl", "k"), "WhatsApp": ("ctrl", "alt", "/")}
+    SHORTCUTS = {"Slack": ("ctrl", "k"), "T3 Code": ("ctrl", "k")}
 
     def _run(self, command, focus_ok=True, front_at_start=True, **app):
         fake = FakeApp(shortcut=app.pop("shortcut", self.SHORTCUTS.get(command.name)), **app)
         fake.front[0] = front_at_start
         now = [0.0]
-        r = CommandRunner(Mock(), start_apps=lambda: APPS + [{"Name": "WhatsApp", "AppID": "W"},
+        r = CommandRunner(Mock(), known=Known(workspaces=tuple(fake.workspaces)),
+                          start_apps=lambda: APPS + [{"Name": "WhatsApp", "AppID": "W"},
                                                  {"Name": "T3 Code (Nightly)", "AppID": "T"}],
-                          launch=Mock(), focus=Mock(return_value=HWND if focus_ok else None), keys=fake,
+                          launch=Mock(), focus=Mock(return_value=HWND if focus_ok else None), keys=fake, title=fake.title,
                           in_front=lambda hwnd: fake.front[0] and hwnd == HWND, box=fake,
                           pause=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         self.runner, self.now = r, now
@@ -364,8 +416,7 @@ class SearchTests(unittest.TestCase):
     def test_whatsapp_clears_a_stray_slash_before_typing(self):
         (ok, _), fake = self._run(Command("search", "WhatsApp", target="Sam Globex"), stray="/")
         self.assertTrue(ok)
-        self.assertEqual(fake.events[:3], [("chord", "ctrl", "alt", "/"), ("chord", "ctrl", "a"),
-                                           ("tap", "backspace")])
+        self.assertEqual(fake.events[:3], [("focus",), ("chord", "ctrl", "a"), ("tap", "backspace")])
         self.assertEqual(fake.value, "Sam Globex")
         self.assertEqual(fake.events[-1], ("tap", "enter"))
 
@@ -374,6 +425,108 @@ class SearchTests(unittest.TestCase):
         _, fake = self._run(Command("search", "WhatsApp", target="Sam"))
         self.assertEqual(fake.events[1:3], [("chord", "ctrl", "a"), ("tap", "backspace")])
         self.assertEqual(self._typed(fake), "Sam")
+
+    def test_whatsapp_focuses_the_box_with_ui_automation_not_a_shortcut(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="Sam Globex"))
+        self.assertEqual((ok, detail), (True, "Searched WhatsApp for Sam Globex"))
+        self.assertEqual(fake.events[0], ("focus",))
+        self.assertFalse([e for e in fake.events if e[0] == "chord" and e[1:] != ("ctrl", "a")])
+        self.assertEqual((self._typed(fake), fake.events[-1], fake.composer), ("Sam Globex", ("tap", "enter"), ""))
+
+    def test_whatsapp_no_match_presses_enter_never(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="Zed Quux"), chat_names=("Sam Globex",))
+        self.assertEqual((ok, detail), (False, "Zed Quux not found in WhatsApp — nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertEqual(fake.composer, "")
+
+    def test_whatsapp_tries_the_first_word_when_the_spelling_differs(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=("Sam Glbx 12:00",))
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex" + "sam")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+
+    def test_whatsapp_near_match_with_a_missing_word_is_not_opened_until_the_first_word_confirms(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=("Sam Glbx 12:00",),
+                                  near=True)
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex" + "sam")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+        self.assertNotIn(("tap", "esc"), fake.events)  # Esc before the retry would drop WhatsApp's focus (measured)
+
+    def test_whatsapp_waits_for_the_list_of_this_query_before_enter(self):
+        self.assertIsNone(window_focus.chat_found(["Alex Roe 9:00"], "sam"))  # old list
+        self.assertTrue(window_focus.chat_found(["Chats", "Sam Globex 9:00 hi"], "sam globex"))
+        self.assertFalse(window_focus.chat_found([window_focus.NO_CHATS], "sam"))
+        self.assertIsNone(window_focus.chat_found([], "sam"))
+
+    def test_whatsapp_counts_only_chat_and_contact_rows(self):
+        found = window_focus.chat_found
+        self.assertEqual(found(["Chats", "Sam A", "Sam B", "Messages", "Sam C: hi"], "sam"), 2)
+        self.assertEqual(found(["Chats", "Sam A", "Contacts", "Sam B", "Groups in common", "Sam G"], "sam"), 2)
+        self.assertIsNone(found(["Messages", "Sam says hi"], "sam"))  # a message hit is not a chat
+        self.assertIsNone(found(["Sam old 9:00"], "sam"))  # no section heading: not a filtered result
+
+    def test_whatsapp_never_opens_a_chat_from_the_old_list(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="Sam"), stale_chats=3)
+        self.assertTrue(ok)
+        self.assertFalse(fake.wrong_open)
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+
+    def test_whatsapp_first_word_with_several_chats_opens_none_and_says_so(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="sam globex"),
+                                       chat_names=("Sam Glbx 12:00", "Sam Other 11:00"))
+        self.assertEqual((ok, detail), (False, "Several chats match sam \u2014 pick one"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertNotIn(("tap", "esc"), fake.events)  # the list stays on screen
+        self.assertTrue(fake.open)
+        self.assertEqual(fake.composer, "")
+
+    def test_whatsapp_full_name_with_several_matches_opens_none_and_says_so(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="sam globex"),
+                                       chat_names=("Sam Globex Jr 12:00", "Ann Sam Globex 11:00"))
+        self.assertEqual((ok, detail), (False, "Several chats match sam globex — pick one"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertNotIn(("tap", "down"), fake.events)
+        self.assertEqual(self._typed(fake), "sam globex")  # no first-word retry either
+
+    def test_whatsapp_exact_name_below_the_top_row_is_opened_by_row_never_by_enter(self):
+        names = ("Ann Sam Globex 12:00 hi", "SamGlobex Yesterday Ann : yo", "Sam Globex x Corp 28/8/2026 added")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
+        self.assertTrue(ok)
+        self.assertEqual(fake.events.count(("tap", "down")), 2)
+        self.assertEqual((fake.events.count(("tap", "enter")), fake.entered_on), (1, names[1]))
+
+    def test_whatsapp_exact_name_in_the_top_row_uses_enter(self):
+        names = ("Sam Globex 12:00 hi", "Sam Globex x Corp 28/8/2026 added")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
+        self.assertTrue(ok)
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+        self.assertNotIn(("tap", "down"), fake.events)
+
+    def test_whatsapp_two_chats_with_the_exact_name_do_not_pick_one(self):
+        names = ("Sam Globex 12:00 hi", "SamGlobex Yesterday yo")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
+        self.assertFalse(ok)
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_whatsapp_single_word_with_several_matches_opens_none(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="sam"),
+                                       chat_names=("Sam A 12:00", "Sam B 11:00"))
+        self.assertEqual((ok, detail), (False, "Several chats match sam — pick one"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_whatsapp_slow_list_is_waited_for_not_treated_as_no_match(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), stale_chats=50)  # ~2.5 s of old list
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex")  # no first-word retry
+        self.assertFalse(fake.wrong_open)
+
+    def test_chat_choice_reads_names_from_rows(self):
+        c, rows = window_focus.chat_choice, ["Chats", "JgSaw sudo sapient 2:06 pm You: x", "Sudosapient Yesterday Ann : Ya",
+                                             "Sudo Sapient x Taamul Yesterday You : y", "Messages", "Sudosapient 24/11/2026 z"]
+        self.assertEqual(c(rows, "sudo sapient"), (1, rows[2], False))
+        self.assertEqual(c(rows, "sapient"), (3, None, False))
+        self.assertEqual(c(["Chats", "Sam A 9:00"], "sam"), (1, "Sam A 9:00", True))
 
     def test_dropped_shortcut_types_nothing_and_presses_escape(self):
         # The review finding: shortcut lost -> the name went to the message box and Enter sent it.
@@ -433,9 +586,99 @@ class SearchTests(unittest.TestCase):
         self._run(Command("search", "Slack", target="x"), focus_ok=False)
         self.assertIsNone(self.runner.focused_at)
 
-    def test_slack_workspace_is_not_supported_yet_and_sends_nothing(self):
-        (ok, detail), fake = self._run(Command("search", "Slack", target="general", workspace="jigsaw"))
-        self.assertEqual((ok, detail, fake.events), (False, "Workspace switch not supported yet", []))
+    def test_slack_no_match_here_switches_workspace_and_searches_again(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"),
+                                       workspaces=("A", "B"), hits={1: {"roadmap"}})
+        self.assertEqual((ok, detail, fake.current), (True, "Searched Slack for roadmap", 1))
+        self.assertEqual(self._typed(fake), "roadmaproadmap")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)  # only where a match was shown
+        self.assertEqual(fake.events[-1], ("tap", "enter"))
+        self.assertLess(fake.events.index(("tap", "esc")), fake.events.index(("chord", "ctrl", "2")))
+
+    def test_slack_match_in_current_workspace_does_not_switch(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B"),
+                                  hits={0: {"roadmap"}})
+        self.assertTrue(ok)
+        self.assertNotIn(("chord", "ctrl", "1"), fake.events)
+        self.assertNotIn(("chord", "ctrl", "2"), fake.events)
+
+    def test_slack_no_match_anywhere_presses_no_enter_and_says_so(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B"), hits={})
+        self.assertEqual((ok, detail), (False, "roadmap not found in Slack \u2014 nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertEqual(self._typed(fake), "roadmaproadmap")  # each workspace was searched once
+
+    def test_slack_search_waits_for_the_list_of_this_query_before_deciding(self):
+        # Right after typing the drop-down still shows the previous list (no "Search for: <query>" row yet).
+        self.assertIsNone(window_focus.results_shown(["Threads", "old channel"], "roadmap"))
+        self.assertFalse(window_focus.results_shown(["Search for: Roadmap"], "roadmap"))
+        self.assertTrue(window_focus.results_shown(["roadmap-team", "Search for: roadmap"], "roadmap"))
+
+    def test_slack_late_matches_are_not_missed_by_an_early_no_match(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B"),
+                                  hits={0: {"roadmap"}}, late=2)
+        self.assertTrue(ok)
+        self.assertEqual((fake.current, fake.switched), (0, []))  # stayed: the match showed up late
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+
+    def test_slack_never_decides_when_the_list_does_not_settle(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"), stale=True)
+        self.assertEqual((ok, detail), (False, "Search box not found \u2014 nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_slack_named_workspace_switches_first_and_searches_only_there(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap", workspace="b"),
+                                  workspaces=("A", "B"), hits={0: {"roadmap"}, 1: {"roadmap"}})
+        self.assertTrue(ok)
+        self.assertEqual(fake.current, 1)
+        self.assertLess(fake.events.index(("chord", "ctrl", "2")), fake.events.index(("chord", "ctrl", "k")))
+        self.assertEqual(self._typed(fake), "roadmap")
+
+    def test_slack_named_workspace_that_cannot_be_reached_types_nothing(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap", workspace="zed"),
+                                       workspaces=("A", "B"))
+        self.assertEqual((ok, detail), (False, "Couldn't switch Slack to zed \u2014 nothing typed"))
+        self.assertEqual(self._typed(fake), "")
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_slack_never_sends_ctrl_ten_or_higher(self):
+        _, fake = self._run(Command("search", "Slack", target="roadmap", workspace="zed"), workspaces=tuple("ABCDEFGHIJKL"))
+        keys = [e[2] for e in fake.events if e[0] == "chord" and e[1] == "ctrl" and e[2].isdigit()]
+        self.assertTrue(keys)
+        self.assertLessEqual(max(int(k) for k in keys), 9)
+
+    def test_slack_tries_every_other_workspace_in_turn(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B", "C"),
+                                  hits={2: {"roadmap"}})
+        self.assertEqual((ok, fake.current), (True, 2))
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+
+    def test_slack_goes_back_to_the_starting_workspace_when_nothing_matches(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B", "C"), hits={})
+        self.assertEqual((ok, fake.current), (False, 0))
+        self.assertEqual(self._typed(fake), "roadmap" * 3)  # each workspace once
+
+    def test_slack_goes_back_when_a_named_switch_fails(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap", workspace="zed"),
+                                       workspaces=("A", "B", "C"))
+        self.assertEqual((ok, fake.current), (False, 0))
+        self.assertEqual(self._typed(fake), "")
+
+    def test_switch_error_names_the_app_it_was_used_on(self):
+        (ok, detail), _ = self._run(Command("search", "WhatsApp", target="sam", workspace="zed"))
+        self.assertEqual(detail, "Couldn't switch WhatsApp to zed \u2014 nothing typed")
+
+    def test_other_apps_do_not_use_the_slack_result_check(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="Sam"), hits={})
+        self.assertTrue(ok)
+        self.assertEqual(fake.events[-1], ("tap", "enter"))
+
+    def test_workspace_name_is_read_from_slack_title(self):
+        w = window_focus.workspace_of
+        self.assertEqual(w("all-team (Channel) - JgSaw - 1 new item - Slack"), "JgSaw")
+        self.assertEqual(w("Sam (DM) - Sudo Sapient - Slack"), "Sudo Sapient")
+        self.assertEqual(w("Slack"), "")
+        self.assertEqual(w("Inbox - Google Chrome"), "")
 
     def test_app_without_a_search_shortcut_fails(self):
         (ok, _), fake = self._run(Command("search", "Notes", target="x"))

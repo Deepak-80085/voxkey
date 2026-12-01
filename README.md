@@ -42,11 +42,11 @@ and quits VoxKey. No separate Ollama installation or command is required.
 
 Hold the hotkey and start with "open" to run a command instead of typing. Everything else is typed as before, and so is "open" followed by a name VoxKey does not know. A command that fails shows a tray notification, plays an error beep, and types nothing.
 
-- Apps: "open Slack", "open T3 Code", "open Claude", "open ChatGPT", "open WhatsApp".
-- Search inside an app: "open the design channel in Slack", "open the Sam chat in WhatsApp", "open the release thread in T3 Code". VoxKey opens the app, types the name into its search box, and presses Enter. In T3 Code it shows the results without pressing Enter.
+- Apps: "open Slack", "open T3 Code", "open Claude", "open ChatGPT", "open WhatsApp" (the plain app or its Chrome app window titled "WhatsApp Web").
+- Search inside an app: "open the design channel in Slack", "open the Sam chat in WhatsApp", "open the release thread in T3 Code". VoxKey opens the app, types the name into its search box, and presses Enter. In T3 Code it shows the results without pressing Enter. In Slack it presses Enter only when the search list shows a match; if there is none in the open workspace, VoxKey switches to the other one (Ctrl+1, Ctrl+2, ... by sidebar order) and searches again, and if there is none there either it sends nothing and shows a note. Name a workspace from `workspaces` to search only there: "open the design channel in the Globex Slack".
 - Websites: "open YouTube", "open YouTube Music", "open GitHub", "open Gmail", "open Google Meet". VoxKey opens the address in a new Chrome window. Add your own on **Personal memory → Websites**: a spoken name and an `http(s)://` address, for example "alex board" = `https://board.example.com`. Then "open alex board" opens it. A saved name that matches an app name is refused, and an app name wins over a website with the same name.
 - Chrome account: add an account phrase to pick the Chrome profile whose signed-in email matches. "open Gmail in my account" and plain "open Gmail" both use `default_account`. "open Gmail in Sam account" uses the profile of the one email whose leading letters are "sam" (like sam@example.com). Add an org word from `orgs` ("open Gmail in my work account", "open Gmail in Sam work account") to pick `<person>@<that org's domain>`. VoxKey reads the profile emails from Chrome's `Local State` file; there is nothing to set up. If `default_account` is empty or has no Chrome profile, VoxKey adds no profile and Chrome uses its own choice.
-- Terminal: "open the terminal in D drive", "open Claude Code in myproject" (finds a folder by name and starts `claude` there), "open the terminal in E drive, clients folder, demo, and run Claude Code".
+- Terminal: "open the terminal in D drive", "open Claude Code in myproject" (finds a folder by name and starts `claude` there; "cloud code" and "plot code" are heard as Claude Code; add "in E drive" to search only that drive), "open the terminal in E drive, clients folder, demo, and run Claude Code".
 
 Add personal names to `%LOCALAPPDATA%\VoxKey\settings.json`. All keys are optional; the values below are examples.
 
@@ -67,7 +67,7 @@ Safety: VoxKey types only into a search box it has confirmed through Windows UI 
 
 Errors: "Account not clear" means the words you said match no one profile, or more than one. "No Chrome profile for <email>" means Chrome has no profile signed in with that email. VoxKey refuses a saved website whose address does not start with `http://` or `https://`.
 
-Limits: switching Slack workspaces is not supported yet. VoxKey brings to the front the newest Chrome window; if another Chrome window opens at the same moment it can pick that one.
+Limits: Slack's "no match" check reads its English "Search for:" row. VoxKey brings to the front the newest Chrome window; if another Chrome window opens at the same moment it can pick that one.
 
 ## Limitations
 

@@ -91,7 +91,7 @@ def _account(words: list[str], known: Known) -> str | None:
 def _terminal(text: str, run: bool) -> Command:
     drive, words, phrases = "", [], []
     for part in re.split(r"[,;.]", text):
-        tokens = _tokens(part)
+        tokens = _tokens(re.sub(r"\b(which|that) is\b", " ", part, flags=re.I))  # "voxkey which is in the E drive"
         if "run" in tokens:
             run = run or "claude" in tokens
             tokens = tokens[:tokens.index("run")]
@@ -104,7 +104,7 @@ def _terminal(text: str, run: bool) -> Command:
         spoken = [t for t in tokens if t and t not in ("folder", "directory")]
         while spoken and (spoken[0] in _PHRASE_EDGE or spoken[0] in _FOLDER_FILLER - _FOLDER_BREAK):
             spoken.pop(0)
-        while spoken and spoken[-1] in _PHRASE_EDGE:
+        while spoken and (spoken[-1] in _PHRASE_EDGE or spoken[-1] == "the"):
             spoken.pop()
         phrases += spoken
         phrase = [[]]  # "clients folder in AI interview" (no commas heard) is two folder words
@@ -150,6 +150,8 @@ def _known_word(word: str, known: Known) -> bool:
 
 def parse(text: str, known: Known) -> Command | None:
     """A Command only when the whole sentence is "open NAME [in/on/at ...]"; None means type it as today."""
+    # Whisper hears "Claude Code" as "cloud code" / "plot code" (measured on a real clip)
+    text = re.sub(r"^(\W*open\W+(?:(?:the|a|an|my)\W+)*)(?:cloud|plot)\s+code\b", r"\1Claude Code", text, flags=re.I)
     toks = re.findall(r"[a-z0-9]+|,", text.casefold())
     raw = [t for t in toks if t != ","]
     if not raw or raw[0] != "open":
@@ -189,7 +191,7 @@ def parse(text: str, known: Known) -> Command | None:
         k = next((i for i, t in enumerate(more[:5]) if t in _KEYWORDS), 0)
         if target or lower not in _SEARCHABLE or not k or k != len(more) - 1:
             return None
-        return Command("search", name, target=" ".join(more[:k]))
+        return Command("search", name, target=" ".join(w for w in more[:k] if w != "s"))  # "Puneet's" -> puneet s -> puneet
     if tail and (tail[0] not in _CONNECT or not any(_known_word(t, known) for t in tail)):
         return None
     words = [t for t in pre + tail if t != ","]

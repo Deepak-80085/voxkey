@@ -41,11 +41,88 @@ _kernel32.QueryFullProcessImageNameW.argtypes = (
 _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 def title_matches(word: str, title: str) -> bool:
-    """The window is the app itself: its title is just the word, maybe with an unread count ("(3) WhatsApp").
-    A browser tab adds " - Google Chrome" and never matches. WhatsApp's window is a Chrome app window, so its exe
+    """The window is the app itself: its title is just the word, maybe with an unread count ("(3) WhatsApp") or
+    "Web" ("WhatsApp Web", the title of its Chrome app window, measured). A browser tab adds " - Google Chrome"
+    and never matches. WhatsApp's window is a Chrome app window, so its exe
     cannot tell it from a Chrome tab."""
-    return re.fullmatch(rf"(\(\d+\) )?{re.escape(word)}", title) is not None
+    return re.fullmatch(rf"(\(\d+\) )?{re.escape(word)}( Web)?", title) is not None
 
+
+def workspace_of(title: str) -> str:
+    """Slack's window title is "<channel> - <Workspace> - [<n> new items - ]Slack" (measured); "" if it is not."""
+    parts = title.split(" - ")
+    return parts[1] if len(parts) >= 3 and parts[-1] == "Slack" else ""
+
+
+def window_title(hwnd: int) -> str:
+    title = ctypes.create_unicode_buffer(300)
+    _user32.GetWindowTextW(hwnd, title, 300)
+    return title.value
+
+
+SEARCH_FOR = "search for: "
+
+
+def results_shown(names, query: str) -> bool | None:
+    """Slack's search box lists matches, then a "Search for: <query>" row (measured, real Slack 2026-12).
+    True = a match is listed; False = only that row, nothing found; None = the list is not for this query yet
+    (right after typing it still shows the previous list)."""
+    names = [n.casefold().strip() for n in names]
+    mine = SEARCH_FOR + query.strip().casefold()
+    return None if mine not in names else any(n != mine for n in names)
+
+
+NO_CHATS = "No chats, contacts or messages found"  # WhatsApp's own text when a search finds nothing (measured 2026-12)
+
+
+SECTIONS = ("Chats", "Contacts", "Messages", "Groups in common")  # heading rows between WhatsApp's search results
+
+
+def chat_found(names, query: str) -> int | None:
+    """WhatsApp search, from the result rows in order (headings included): 0 = nothing found; n = how many
+    distinct chats/contacts hold every word of the query, when the first chat row does. Only rows under a "Chats" or
+    "Contacts" heading count: "Messages" and "Groups in common" rows are not chats. None = the list is not this
+    query's yet (right after typing it still shows the old list, which has no such heading)."""
+    if NO_CHATS in names:
+        return 0
+    words, section, rows = query.casefold().split(), None, []
+    for n in names:
+        if n in SECTIONS:
+            section = n
+        elif section in ("Chats", "Contacts"):
+            rows.append(n.casefold())
+    if not rows or not all(w in rows[0] for w in words):
+        return None
+    return len({r for r in rows if all(w in r for w in words)})
+
+
+_WHEN = re.compile(r"\s(?:\d{1,2}:\d{2}(?:\s?[ap]m)?|yesterday|today|monday|tuesday|wednesday|thursday|friday|saturday"
+                   r"|sunday|\d{1,2}/\d{1,2}/\d{2,4})(?:\s|$)", re.I)
+
+
+def _flat(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())  # "Sudo Sapient" = "sudosapient"
+
+
+def chat_choice(names, query: str):
+    """chat_found plus which row to open. None / 0 as chat_found; else (n, row, top). A chat row reads
+    "<name> <when> <preview>". One chat whose name equals the query (spaces, punctuation ignored) wins even when it is
+    not the top row; else the one row holding every word; else row is None (several: leave the list).
+    top = that row is the first chat row, so Enter opens it."""
+    n = chat_found(names, query)
+    if not n:
+        return n
+    section, rows = None, []
+    for r in names:
+        if r in SECTIONS:
+            section = r
+        elif section in ("Chats", "Contacts"):
+            rows.append(r)
+    name_of = lambda r: _flat(_WHEN.split(r + " ", 1)[0])
+    exact = [r for r in rows if name_of(r) == _flat(query)]
+    if len(exact) == 1:
+        return 1, exact[0], exact[0] == rows[0]
+    return (n, rows[0], True) if n == 1 else (n, None, False)
 
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -251,6 +328,70 @@ class UiaSearchBox:
         except Exception:
             pass
         return None
+
+    def focus(self, hwnd: int) -> None:
+        """Put keyboard focus in the window's search box (WhatsApp's Ctrl+Alt+/ no longer works inside its Chrome
+        app window, measured 2026-12; UI Automation SetFocus does). Never raises."""
+        try:
+            u, a = self.u, self.automation
+            boxes = a.ElementFromHandle(hwnd).FindAll(
+                u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, EDIT_TYPES[0]))
+            for i in range(boxes.Length):
+                e = boxes.GetElement(i)
+                aria = e.GetCurrentPropertyValue(u.UIA_AriaPropertiesPropertyId) or ""
+                # WhatsApp drops the box's label while it holds text (left from the last search): find it by its pane
+                if looks_like_search(e.CurrentControlType, e.CurrentName, e.CurrentHelpText, "", aria) or (
+                        "multiline=true" not in aria and "readonly=true" not in aria and self._in_whatsapp_side(e)):
+                    e.SetFocus()
+                    return
+        except Exception:
+            pass
+
+    def chats(self, hwnd: int) -> list[str]:
+        """WhatsApp's search results: [NO_CHATS] when it found nothing, else the first rows in order, section headings
+        ("Chats", "Messages" ...) included."""
+        try:
+            u, a = self.u, self.automation
+            root = a.ElementFromHandle(hwnd)
+            if root.FindFirst(u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_NamePropertyId, NO_CHATS)):
+                return [NO_CHATS]
+            rows = a.CreateAndCondition(a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, 50029),
+                                        a.CreatePropertyCondition(u.UIA_AriaRolePropertyId, "row"))
+            found = root.FindAll(u.TreeScope_Descendants, rows)
+            return [found.GetElement(i).CurrentName for i in range(min(found.Length, 40))]
+        except Exception:
+            return []
+
+    def focused_row(self, hwnd: int) -> str:
+        """Name of the element with keyboard focus inside the window; a highlighted result row reads as its name. Never raises."""
+        try:
+            e = self.automation.GetFocusedElement()
+            return e.CurrentName if self._in_window(hwnd, e) else ""
+        except Exception:
+            return ""
+
+    def _in_window(self, hwnd: int, element) -> bool:
+        return self.automation.CompareElements(element, self.automation.ElementFromHandle(hwnd)) or any(
+            self.automation.CompareElements(p, self.automation.ElementFromHandle(hwnd)) for p in self._parents(element))
+
+    def _parents(self, element):
+        walker = self.automation.RawViewWalker
+        for _ in range(40):
+            element = walker.GetParentElement(element)
+            if not element:
+                return
+            yield element
+
+    def suggestions(self, hwnd: int) -> list[str]:
+        """Names of the rows in Slack's search drop-down (UI Automation options of the autocomplete list)."""
+        try:
+            u, a = self.u, self.automation
+            rows = a.ElementFromHandle(hwnd).FindAll(
+                u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, _LIST_ITEM))
+            found = (rows.GetElement(i) for i in range(rows.Length))
+            return [e.CurrentName for e in found if e.CurrentAutomationId.startswith("c-search_autocomplete__suggestion")]
+        except Exception:
+            return []
 
     def value_of(self, element) -> str | None:
         try:
