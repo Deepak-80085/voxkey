@@ -79,6 +79,24 @@ class VoiceCommandTests(unittest.TestCase):
                 command = parse(text, KNOWN)
                 self.assertEqual((command.phrase, command.words), (phrase, words))
 
+    def test_claude_code_misheard_as_cloud_or_plot_is_still_claude_code(self):
+        for text in ("Open plot code in VoxKey.", "open cloud code in voxkey", "Open the Cloud Code in VoxKey."):
+            with self.subTest(text):
+                self.assertEqual(parse(text, KNOWN),
+                                 Command("terminal", "Terminal", words=("voxkey",), phrase="voxkey", run_claude=True))
+
+    def test_other_plot_and_cloud_sentences_stay_typed(self):
+        for text in ("Open the plot code and fix it", "Open cloud storage in voxkey"):
+            with self.subTest(text):
+                self.assertIsNone(parse(text, KNOWN))
+
+    def test_spoken_drive_after_the_folder_name(self):
+        for text in ("Open Claude Code in voxkey which is in the E drive.", "Open Claude Code in voxkey in E drive.",
+                     "Open Claude Code in voxkey that is on the E drive"):
+            with self.subTest(text):
+                c = parse(text, KNOWN)
+                self.assertEqual((c.drive, c.words, c.phrase, c.run_claude), ("e", ("voxkey",), "voxkey", True))
+
     def test_close_name_matches_but_near_miss_does_not(self):
         self.assertEqual(parse("open slab", KNOWN), Command("app", "Slack"))
         self.assertIsNone(parse("open slate", KNOWN))

@@ -70,7 +70,9 @@ class FocusAppTests(unittest.TestCase):
         match = window_focus.title_matches
         self.assertTrue(match("WhatsApp", "WhatsApp"))
         self.assertTrue(match("WhatsApp", "(3) WhatsApp"))
-        for tab in ("WhatsApp Web - Google Chrome", "WhatsApp - Google Chrome", "WhatsApp — Mozilla Firefox",
+        self.assertTrue(match("WhatsApp", "WhatsApp Web"))  # the Chrome app window (measured title)
+        self.assertTrue(match("WhatsApp", "(12) WhatsApp Web"))
+        for tab in ("WhatsApp Web - Google Chrome", "(3) WhatsApp - Google Chrome", "(3) WhatsApp Web - Google Chrome", "WhatsApp - Google Chrome", "WhatsApp — Mozilla Firefox",
                     "Notes about WhatsApp"):
             self.assertFalse(match("WhatsApp", tab), tab)
 

@@ -41,10 +41,11 @@ _kernel32.QueryFullProcessImageNameW.argtypes = (
 _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
 def title_matches(word: str, title: str) -> bool:
-    """The window is the app itself: its title is just the word, maybe with an unread count ("(3) WhatsApp").
-    A browser tab adds " - Google Chrome" and never matches. WhatsApp's window is a Chrome app window, so its exe
+    """The window is the app itself: its title is just the word, maybe with an unread count ("(3) WhatsApp") or
+    "Web" ("WhatsApp Web", the title of its Chrome app window, measured). A browser tab adds " - Google Chrome"
+    and never matches. WhatsApp's window is a Chrome app window, so its exe
     cannot tell it from a Chrome tab."""
-    return re.fullmatch(rf"(\(\d+\) )?{re.escape(word)}", title) is not None
+    return re.fullmatch(rf"(\(\d+\) )?{re.escape(word)}( Web)?", title) is not None
 
 
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
