@@ -29,6 +29,7 @@ class VoxKeyController:
         edit_watcher=None,
         prepare_runtime: Callable[[Callable[[str], None]], None] | None = None,
         commands=None,
+        history=None,
     ):
         self.speech = speech
         self.logger = logger
@@ -41,6 +42,8 @@ class VoxKeyController:
         self.edit_watcher = edit_watcher
         self.prepare_runtime = prepare_runtime
         self.commands = commands
+        self.history = history
+        self._rec: dict = {}
         self.state = AppState.STARTING
         self.reason = None
         self._validation_lock = threading.Lock()
@@ -100,6 +103,7 @@ class VoxKeyController:
             return None
         if command is None:
             return None
+        self._rec["command"] = command
         try:
             ok, detail = self.commands.run(command)
         except Exception as exc:
@@ -107,22 +111,40 @@ class VoxKeyController:
             if self.logger:
                 self.logger.exception("Command failed")
         command_ms = round((self.clock() - since) * 1000)
+        action_ms = None
         if self.logger:
             self.logger.info("Command completed; success=%s; command_ms=%d", ok, command_ms)
             if released_at is not None:
                 focused_at = getattr(self.commands, "focused_at", None)
                 action_ms = round((focused_at - released_at) * 1000) if focused_at is not None else None
                 self.logger.info("Command action; action_ms=%s", action_ms)  # key release -> app in front
+            if not ok and self._history_on():
+                self.logger.info("Command note: %s", detail)
+        self._rec.update(note=detail, command_ms=command_ms, action_ms=action_ms)
         self._emit("command_succeeded" if ok else "command_failed", AppState.READY, detail, command_ms)
         return ok
 
     def can_dictate(self) -> bool:
         return self.state is AppState.READY
 
+    def _history_on(self) -> bool:
+        return bool(self.history and self.history.enabled())
+
     def process_audio(self, audio_path: Path, target_hwnd=None, app: str | None = None,
                       released_at: float | None = None) -> bool:
         if self.state not in (AppState.READY, AppState.LISTENING):
             return False
+        self._rec = {"heard": None, "final": None, "kind": "empty", "command": None, "success": False,
+                     "note": None, "transcribe_ms": None, "total_ms": None}
+        started = self.clock() if self.history else None
+        ok = self._process(audio_path, target_hwnd, app, released_at)
+        if self.history:  # after READY is set, so a slow disk never delays the next dictation
+            self._rec["success"] = ok
+            self._rec["total_ms"] = round((self.clock() - started) * 1000)
+            self.history.record(audio_path, app, self._rec)
+        return ok
+
+    def _process(self, audio_path: Path, target_hwnd, app, released_at) -> bool:
         if self.edit_watcher:
             self.edit_watcher.cancel()
         started = self.clock()
@@ -133,6 +155,7 @@ class VoxKeyController:
             transcript = self.speech.transcribe(audio_path, command_terms=bool(self.commands))
             transcribe_finished = self.clock()
             transcribe_ms = round((transcribe_finished - started) * 1000)
+            self._rec.update(heard=transcript, transcribe_ms=transcribe_ms, kind="dictation" if transcript.strip() else "empty")
             if self.logger:
                 self.logger.info(
                     "Transcription completed; chars=%d; elapsed_ms=%d",
@@ -154,6 +177,7 @@ class VoxKeyController:
             if self.commands and _OPEN.match(transcript):
                 outcome = self._run_command(transcript, transcribe_finished, released_at)
             if outcome is not None:
+                self._rec["kind"] = "command"
                 self._set_state(AppState.READY)
                 return outcome
 
@@ -179,8 +203,11 @@ class VoxKeyController:
                 self._set_state(AppState.NEEDS_REPAIR, "Local writer returned no text")
                 return False
 
+            self._rec.update(final=polished, note=None)
             pasted = self.paste(polished, target_hwnd=target_hwnd)
             elapsed_ms = round((self.clock() - started) * 1000)
+            if not pasted:
+                self._rec["note"] = "Paste failed"
             if self.logger:
                 self.logger.info(
                     "Paste attempted; success=%s; target=%s; total_ms=%d",
@@ -206,6 +233,7 @@ class VoxKeyController:
             return bool(pasted)
         except WritingModelUnavailable as exc:
             detail = str(exc) or "Local writer temporarily unavailable"
+            self._rec["note"] = detail
             if self.logger:
                 self.logger.exception("Dictation processing failed")
             self._emit("pipeline_failed", AppState.READY, detail)
@@ -213,6 +241,7 @@ class VoxKeyController:
             return False
         except Exception as exc:
             detail = str(exc) or "Dictation needs repair"
+            self._rec["note"] = detail
             if self.logger:
                 self.logger.exception("Dictation processing failed")
             self._emit("pipeline_failed", AppState.NEEDS_REPAIR, detail)
