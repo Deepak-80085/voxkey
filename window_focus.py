@@ -75,15 +75,25 @@ def results_shown(names, query: str) -> bool | None:
 NO_CHATS = "No chats, contacts or messages found"  # WhatsApp's own text when a search finds nothing (measured 2026-12)
 
 
-def chat_found(names, query: str) -> bool | None:
-    """WhatsApp search: [NO_CHATS] = nothing found; [top row] = found when it holds every word of the query;
-    None = the list is not for this query yet (right after typing it still shows the old list)."""
-    if NO_CHATS in names:
-        return False
-    return True if names and all(w in names[0].casefold() for w in query.casefold().split()) else None
-
-
 SECTIONS = ("Chats", "Contacts", "Messages", "Groups in common")  # heading rows between WhatsApp's search results
+
+
+def chat_found(names, query: str) -> int | None:
+    """WhatsApp search, from the result rows in order (headings included): 0 = nothing found; n = how many
+    distinct chats/contacts hold every word of the query, when the first chat row does. Only rows under a "Chats" or
+    "Contacts" heading count: "Messages" and "Groups in common" rows are not chats. None = the list is not this
+    query's yet (right after typing it still shows the old list, which has no such heading)."""
+    if NO_CHATS in names:
+        return 0
+    words, section, rows = query.casefold().split(), None, []
+    for n in names:
+        if n in SECTIONS:
+            section = n
+        elif section in ("Chats", "Contacts"):
+            rows.append(n.casefold())
+    if not rows or not all(w in rows[0] for w in words):
+        return None
+    return len({r for r in rows if all(w in r for w in words)})
 
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -309,7 +319,8 @@ class UiaSearchBox:
             pass
 
     def chats(self, hwnd: int) -> list[str]:
-        """WhatsApp's search results: [NO_CHATS] when it found nothing, else the name of the top result row."""
+        """WhatsApp's search results: [NO_CHATS] when it found nothing, else the first rows in order, section headings
+        ("Chats", "Messages" ...) included."""
         try:
             u, a = self.u, self.automation
             root = a.ElementFromHandle(hwnd)
@@ -318,8 +329,7 @@ class UiaSearchBox:
             rows = a.CreateAndCondition(a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, 50029),
                                         a.CreatePropertyCondition(u.UIA_AriaRolePropertyId, "row"))
             found = root.FindAll(u.TreeScope_Descendants, rows)
-            names = (found.GetElement(i).CurrentName for i in range(min(found.Length, 8)))
-            return [n for n in names if n not in SECTIONS][:1]  # skip the "Chats" / "Messages" headings
+            return [found.GetElement(i).CurrentName for i in range(min(found.Length, 40))]
         except Exception:
             return []
 

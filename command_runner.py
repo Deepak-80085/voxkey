@@ -28,6 +28,7 @@ FOCUS_BOX = {"whatsapp"}
 PRESS_ENTER = {"slack", "whatsapp"}
 CHECK_RESULTS = {"slack"}  # Enter only when the search drop-down lists a match
 BOX_WAIT_S, POLL_S, SWITCH_WAIT_S = 1.5, 0.05, 1.0
+NONE_SETTLE_S = 0.15  # "nothing found" must hold this long: Slack lists "Search for:" first and its matches a moment later
 MAX_WORKSPACES = 9  # Slack: Ctrl+1 .. Ctrl+9 open the workspaces in sidebar order (measured: Ctrl+1 JgSaw, Ctrl+2 Sudo Sapient)
 NOTHING_TYPED = "Search box not found \u2014 nothing typed"
 NOTHING_SENT = "Search box not found \u2014 nothing sent"
@@ -333,6 +334,9 @@ class CommandRunner:
             self._box = UiaSearchBox()  # created on the worker thread that uses it
         k, box, target = self._keys, self._box, command.target
         query = target
+        first_word = False  # WhatsApp retry with the first word of the name
+        slots: dict[int, str] = {}  # Ctrl+n -> workspace it opened (learned while switching)
+        start = workspace_of(self._title(hwnd))
 
         def send(key_event, *args):
             if not self._in_front(hwnd):  # safety: no key goes out unless that exact window is in front
@@ -350,18 +354,36 @@ class CommandRunner:
         def typed():
             return box.same(hwnd, element) and text(element) == query.strip()
 
-        def switch(want):
-            """Ctrl+1, Ctrl+2 ... until Slack shows another workspace (the named one, if given)."""
+        def switch(want, seen=()):
+            """Ctrl+1, Ctrl+2 ... until Slack shows the named workspace, or one not in `seen` (it joins `seen`)."""
             current = workspace_of(self._title(hwnd))
             if not current or (want and _norm(want) == _norm(current)):
                 return bool(current)
-            for n in range(1, max(2, len(self.known.workspaces)) + 1):
+
+            def wanted(w):
+                return _norm(want) == w if want else w not in seen
+
+            for n in range(1, min(MAX_WORKSPACES, max(2, len(self.known.workspaces))) + 1):
+                if n in slots and not wanted(slots[n]):
+                    continue  # already learned that Ctrl+n opens a workspace we don't want
                 send(k.chord, "ctrl", str(n))
                 if self._poll(lambda: workspace_of(self._title(hwnd)) not in ("", current), SWITCH_WAIT_S):
                     current = workspace_of(self._title(hwnd))
-                    if not want or _norm(want) == _norm(current):
-                        return True
+                slots[n] = _norm(current)
+                good = wanted(slots[n])
+                if not want:
+                    seen.add(slots[n])
+                if good:
+                    return True
             return False
+
+        def restore():
+            """After a failed search: put Slack back on the workspace it started on."""
+            if start and workspace_of(self._title(hwnd)) != start:
+                try:
+                    switch(start)
+                except _FocusLost:
+                    pass
 
         def look():
             """Type the name into the search box. None = done; "none" = Slack found nothing (nothing sent);
@@ -390,7 +412,19 @@ class CommandRunner:
             elif name.casefold() in FOCUS_BOX:
                 settled = lambda: chat_found(box.chats(hwnd), query)
             if settled:
-                shown = self._poll(lambda: [s] if (s := settled()) is not None else None)
+                last = [None, 0.0]  # the reading, and since when it has held
+
+                def steady():
+                    reading = settled()
+                    if reading is None:
+                        last[0] = None
+                        return None
+                    now = self._clock()
+                    if reading != last[0]:
+                        last[:] = [reading, now]
+                    return [reading] if now - last[1] >= (POLL_S if reading else NONE_SETTLE_S) - 1e-9 else None
+
+                shown = self._poll(steady)
                 if not shown and name.casefold() in FOCUS_BOX and len(query.split()) > 1:
                     shown = [False]  # WhatsApp lists near matches whose name lacks a word: treat as no match, try the first word
                 if not shown:  # the list never became this query's: can't tell, so send nothing
@@ -399,31 +433,39 @@ class CommandRunner:
                     if not (name.casefold() in FOCUS_BOX and len(query.split()) > 1):  # WhatsApp: Esc here drops the box's focus before the retry
                         send(k.tap, "esc")
                     return "none"
+                if first_word and shown[0] > 1:  # several chats start with that word: leave the list for the user
+                    return False, f"Several chats match {query} \u2014 pick one"
             if name.casefold() in PRESS_ENTER:
                 if not typed():  # re-check right before Enter
                     return give_up(NOTHING_SENT)
                 send(k.tap, "enter")
 
-        element = None
-        try:
+        def go():
+            nonlocal query, first_word
             if command.workspace and not switch(command.workspace):
-                return False, f"Couldn't switch Slack to {command.workspace} \u2014 nothing typed"
+                return False, f"Couldn't switch {name} to {command.workspace} \u2014 nothing typed"
             outcome = look()
-            if outcome == "none" and not command.workspace:  # not in this workspace: try the other one
-                outcome = look() if switch(None) else "none"
+            seen = {_norm(start)}
+            while outcome == "none" and not command.workspace and switch(None, seen):  # not here: try each other workspace
+                outcome = look()
             if outcome == "none" and name.casefold() in FOCUS_BOX and len(target.split()) > 1:
-                query = target.split()[0]  # Whisper may spell a name unlike the chat ("Jigsaw" / "Jgsaw"): try its first word
+                query, first_word = target.split()[0], True  # Whisper may spell a name unlike the chat ("Jigsaw" / "Jgsaw"): try its first word
                 outcome = look()
             if outcome == "none":
                 return False, f"{target} not found in {name} \u2014 nothing sent"
-            if outcome:
-                return outcome
+            return outcome or (True, f"Searched {name} for {target}")
+
+        element = None
+        try:
+            result = go()
+            if not result[0]:
+                restore()
+            return result
         except _FocusLost:
             return False, f"Couldn't focus {name} \u2014 nothing typed"
         except Exception:
             k.release_modifiers()
             raise
-        return True, f"Searched {name} for {target}"
 
     def _site(self, command: Command) -> tuple[bool, str]:
         """Open the URL in Chrome in the profile of the spoken account (none spoken: the default account's profile)."""
