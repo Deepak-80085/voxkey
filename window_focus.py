@@ -48,6 +48,30 @@ def title_matches(word: str, title: str) -> bool:
     return re.fullmatch(rf"(\(\d+\) )?{re.escape(word)}( Web)?", title) is not None
 
 
+def workspace_of(title: str) -> str:
+    """Slack's window title is "<channel> - <Workspace> - [<n> new items - ]Slack" (measured); "" if it is not."""
+    parts = title.split(" - ")
+    return parts[1] if len(parts) >= 3 and parts[-1] == "Slack" else ""
+
+
+def window_title(hwnd: int) -> str:
+    title = ctypes.create_unicode_buffer(300)
+    _user32.GetWindowTextW(hwnd, title, 300)
+    return title.value
+
+
+SEARCH_FOR = "search for: "
+
+
+def results_shown(names, query: str) -> bool | None:
+    """Slack's search box lists matches, then a "Search for: <query>" row (measured, real Slack 2026-12).
+    True = a match is listed; False = only that row, nothing found; None = the list is not for this query yet
+    (right after typing it still shows the previous list)."""
+    names = [n.casefold().strip() for n in names]
+    mine = SEARCH_FOR + query.strip().casefold()
+    return None if mine not in names else any(n != mine for n in names)
+
+
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -252,6 +276,17 @@ class UiaSearchBox:
         except Exception:
             pass
         return None
+
+    def suggestions(self, hwnd: int) -> list[str]:
+        """Names of the rows in Slack's search drop-down (UI Automation options of the autocomplete list)."""
+        try:
+            u, a = self.u, self.automation
+            rows = a.ElementFromHandle(hwnd).FindAll(
+                u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, _LIST_ITEM))
+            found = (rows.GetElement(i) for i in range(rows.Length))
+            return [e.CurrentName for e in found if e.CurrentAutomationId.startswith("c-search_autocomplete__suggestion")]
+        except Exception:
+            return []
 
     def value_of(self, element) -> str | None:
         try:

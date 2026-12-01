@@ -12,7 +12,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from window_focus import UiaSearchBox, focus_app, focus_new, has_window, is_foreground
+from window_focus import (UiaSearchBox, focus_app, focus_new, has_window, is_foreground, results_shown,
+                          window_title, workspace_of)
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known, parse
 
 CHROME_STATE = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data" / "Local State"
@@ -23,7 +24,9 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SEARCH_KEYS = {"slack": ("ctrl", "k"), "t3 code": ("ctrl", "k"), "whatsapp": ("ctrl", "alt", "/")}
 # Enter opens the top result. Not T3 Code: its Enter on no match made a "New thread"; it just shows results.
 PRESS_ENTER = {"slack", "whatsapp"}
-BOX_WAIT_S, POLL_S = 1.5, 0.05
+CHECK_RESULTS = {"slack"}  # Enter only when the search drop-down lists a match
+BOX_WAIT_S, POLL_S, SWITCH_WAIT_S = 1.5, 0.05, 1.0
+MAX_WORKSPACES = 9  # Slack: Ctrl+1 .. Ctrl+9 open the workspaces in sidebar order (measured: Ctrl+1 JgSaw, Ctrl+2 Sudo Sapient)
 NOTHING_TYPED = "Search box not found \u2014 nothing typed"
 NOTHING_SENT = "Search box not found \u2014 nothing sent"
 
@@ -230,8 +233,9 @@ class CommandRunner:
                  keys=None, in_front=is_foreground, pause=time.sleep, box=None, clock=time.monotonic,
                  new_window=focus_new, drive_root=drive_root, folder_roots=lambda: (), index_roots=None,
                  sites_provider=lambda: {}, chrome_state=read_chrome_state, chrome_path=find_chrome, known_provider=None,
-                 has_window=has_window):
+                 has_window=has_window, title=window_title):
         self.logger = logger
+        self._title = title
         self._has_window = has_window
         self.known = known or Known()
         self._known_provider = known_provider  # rebuilt on every command: new Chrome profiles and settings apply without restart
@@ -304,9 +308,9 @@ class CommandRunner:
             return False, "Not supported yet"
         return self._open(command.name)[:2]
 
-    def _poll(self, check):
-        """check() until it gives something truthy, at most BOX_WAIT_S."""
-        deadline = self._clock() + BOX_WAIT_S
+    def _poll(self, check, wait=BOX_WAIT_S):
+        """check() until it gives something truthy, at most `wait` seconds."""
+        deadline = self._clock() + wait
         while True:
             found = check()
             if found or self._clock() >= deadline:
@@ -318,8 +322,6 @@ class CommandRunner:
         shortcut = SEARCH_KEYS.get(name.casefold())
         if not shortcut or not command.target:
             return False, f"Search in {name} not supported yet"
-        if command.workspace:
-            return False, "Workspace switch not supported yet"
         ok, detail, hwnd = self._open(name)
         if not ok:
             return ok, detail
@@ -345,7 +347,22 @@ class CommandRunner:
         def typed():
             return box.same(hwnd, element) and text(element) == target.strip()
 
-        try:
+        def switch(want):
+            """Ctrl+1, Ctrl+2 ... until Slack shows another workspace (the named one, if given)."""
+            current = workspace_of(self._title(hwnd))
+            if not current or (want and _norm(want) == _norm(current)):
+                return bool(current)
+            for n in range(1, max(2, len(self.known.workspaces)) + 1):
+                send(k.chord, "ctrl", str(n))
+                if self._poll(lambda: workspace_of(self._title(hwnd)) not in ("", current), SWITCH_WAIT_S):
+                    current = workspace_of(self._title(hwnd))
+                    if not want or _norm(want) == _norm(current):
+                        return True
+            return False
+
+        def look():
+            """Type the name into the search box. None = done; "none" = Slack found nothing (nothing sent);
+            a (False, note) tuple = failed."""
             send(k.chord, *shortcut)
             if not self._poll(lambda: box.find(hwnd)):
                 return give_up(NOTHING_TYPED)
@@ -353,6 +370,7 @@ class CommandRunner:
             # Keys arrive in order, so this also removes a "/" that UI Automation has not shown yet.
             send(k.chord, "ctrl", "a")
             send(k.tap, "backspace")
+            nonlocal element
             element = self._poll(lambda: (found := box.find(hwnd)) and not text(found) and found)
             if not element:
                 return give_up(NOTHING_TYPED)
@@ -360,10 +378,29 @@ class CommandRunner:
                 send(k.type_char, char)
             if not self._poll(typed):
                 return give_up(NOTHING_SENT)
+            if name.casefold() in CHECK_RESULTS:
+                shown = self._poll(lambda: [s] if (s := results_shown(box.suggestions(hwnd), target)) is not None else None)
+                if not shown:  # the list never became this query's: can't tell, so send nothing
+                    return give_up(NOTHING_SENT)
+                if not shown[0]:
+                    send(k.tap, "esc")
+                    return "none"
             if name.casefold() in PRESS_ENTER:
                 if not typed():  # re-check right before Enter
                     return give_up(NOTHING_SENT)
                 send(k.tap, "enter")
+
+        element = None
+        try:
+            if command.workspace and not switch(command.workspace):
+                return False, f"Couldn't switch Slack to {command.workspace} \u2014 nothing typed"
+            outcome = look()
+            if outcome == "none" and not command.workspace:  # not in this workspace: try the other one
+                outcome = look() if switch(None) else "none"
+            if outcome == "none":
+                return False, f"{target} not found in Slack \u2014 nothing sent"
+            if outcome:
+                return outcome
         except _FocusLost:
             return False, f"Couldn't focus {name} \u2014 nothing typed"
         except Exception:

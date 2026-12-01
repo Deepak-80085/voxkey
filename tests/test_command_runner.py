@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import command_runner
+import window_focus
 from command_runner import CommandRunner, PynputKeys, known_from
 from window_focus import EDIT_TYPES, looks_like_search
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known
@@ -282,7 +283,10 @@ class FakeApp:
 
     The search box opens only when the right shortcut arrives; text typed while it is closed
     lands in the message box (`composer`), which is what the safety checks must prevent."""
-    def __init__(self, shortcut=None, opens=True, stray="", lose_after=None, raise_on=None, echo=True):
+    def __init__(self, shortcut=None, opens=True, stray="", lose_after=None, raise_on=None, echo=True,
+                 hits=None, workspaces=("A",), stale=False):
+        self.stale = stale  # the drop-down never shows this query's list
+        self.hits, self.workspaces, self.current = hits, workspaces, 0  # hits: workspace index -> names it finds; None = finds all
         self.events, self.front, self.lose_after, self.raise_on = [], [True], lose_after, raise_on
         self.shortcut, self.opens, self.stray, self.echo = shortcut, opens, stray, echo
         self.open, self.value, self.composer, self.selected, self.released = False, "", "", False, False
@@ -299,6 +303,8 @@ class FakeApp:
         if self.opens and names == self.shortcut:
             self.open, self.value = True, self.stray
         self.selected = names == ("ctrl", "a")
+        if names[0] == "ctrl" and names[1:].__len__() == 1 and names[1].isdigit() and int(names[1]) <= len(self.workspaces):
+            self.current = int(names[1]) - 1
 
     def type_char(self, char):
         self._log(("type", char))
@@ -327,6 +333,17 @@ class FakeApp:
     def same(self, hwnd, element):
         return self.find(hwnd) == element
 
+    def suggestions(self, hwnd):  # Slack's drop-down: matches, then the "Search for:" row
+        if not (self.open and hwnd == HWND):
+            return []
+        if self.stale:
+            return ["Threads"]
+        found = self.hits is None or self.value in self.hits.get(self.current, ())
+        return (["a match"] if found else []) + [f"Search for: {self.value}"]
+
+    def title(self, hwnd):
+        return f"general - {self.workspaces[self.current]} - 1 new item - Slack"
+
 
 class SearchTests(unittest.TestCase):
     SHORTCUTS = {"Slack": ("ctrl", "k"), "T3 Code": ("ctrl", "k"), "WhatsApp": ("ctrl", "alt", "/")}
@@ -337,7 +354,7 @@ class SearchTests(unittest.TestCase):
         now = [0.0]
         r = CommandRunner(Mock(), start_apps=lambda: APPS + [{"Name": "WhatsApp", "AppID": "W"},
                                                  {"Name": "T3 Code (Nightly)", "AppID": "T"}],
-                          launch=Mock(), focus=Mock(return_value=HWND if focus_ok else None), keys=fake,
+                          launch=Mock(), focus=Mock(return_value=HWND if focus_ok else None), keys=fake, title=fake.title,
                           in_front=lambda hwnd: fake.front[0] and hwnd == HWND, box=fake,
                           pause=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         self.runner, self.now = r, now
@@ -433,9 +450,65 @@ class SearchTests(unittest.TestCase):
         self._run(Command("search", "Slack", target="x"), focus_ok=False)
         self.assertIsNone(self.runner.focused_at)
 
-    def test_slack_workspace_is_not_supported_yet_and_sends_nothing(self):
-        (ok, detail), fake = self._run(Command("search", "Slack", target="general", workspace="jigsaw"))
-        self.assertEqual((ok, detail, fake.events), (False, "Workspace switch not supported yet", []))
+    def test_slack_no_match_here_switches_workspace_and_searches_again(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"),
+                                       workspaces=("A", "B"), hits={1: {"roadmap"}})
+        self.assertEqual((ok, detail, fake.current), (True, "Searched Slack for roadmap", 1))
+        self.assertEqual(self._typed(fake), "roadmaproadmap")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)  # only where a match was shown
+        self.assertEqual(fake.events[-1], ("tap", "enter"))
+        self.assertLess(fake.events.index(("tap", "esc")), fake.events.index(("chord", "ctrl", "2")))
+
+    def test_slack_match_in_current_workspace_does_not_switch(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B"),
+                                  hits={0: {"roadmap"}})
+        self.assertTrue(ok)
+        self.assertNotIn(("chord", "ctrl", "1"), fake.events)
+        self.assertNotIn(("chord", "ctrl", "2"), fake.events)
+
+    def test_slack_no_match_anywhere_presses_no_enter_and_says_so(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"), workspaces=("A", "B"), hits={})
+        self.assertEqual((ok, detail), (False, "roadmap not found in Slack \u2014 nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertEqual(self._typed(fake), "roadmaproadmap")  # each workspace was searched once
+
+    def test_slack_search_waits_for_the_list_of_this_query_before_deciding(self):
+        # Right after typing the drop-down still shows the previous list (no "Search for: <query>" row yet).
+        self.assertIsNone(window_focus.results_shown(["Threads", "old channel"], "roadmap"))
+        self.assertFalse(window_focus.results_shown(["Search for: Roadmap"], "roadmap"))
+        self.assertTrue(window_focus.results_shown(["roadmap-team", "Search for: roadmap"], "roadmap"))
+
+    def test_slack_never_decides_when_the_list_does_not_settle(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap"), stale=True)
+        self.assertEqual((ok, detail), (False, "Search box not found \u2014 nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_slack_named_workspace_switches_first_and_searches_only_there(self):
+        (ok, _), fake = self._run(Command("search", "Slack", target="roadmap", workspace="b"),
+                                  workspaces=("A", "B"), hits={0: {"roadmap"}, 1: {"roadmap"}})
+        self.assertTrue(ok)
+        self.assertEqual(fake.current, 1)
+        self.assertLess(fake.events.index(("chord", "ctrl", "2")), fake.events.index(("chord", "ctrl", "k")))
+        self.assertEqual(self._typed(fake), "roadmap")
+
+    def test_slack_named_workspace_that_cannot_be_reached_types_nothing(self):
+        (ok, detail), fake = self._run(Command("search", "Slack", target="roadmap", workspace="zed"),
+                                       workspaces=("A", "B"))
+        self.assertEqual((ok, detail), (False, "Couldn't switch Slack to zed \u2014 nothing typed"))
+        self.assertEqual(self._typed(fake), "")
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_other_apps_do_not_use_the_slack_result_check(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="Sam"), hits={})
+        self.assertTrue(ok)
+        self.assertEqual(fake.events[-1], ("tap", "enter"))
+
+    def test_workspace_name_is_read_from_slack_title(self):
+        w = window_focus.workspace_of
+        self.assertEqual(w("all-team (Channel) - JgSaw - 1 new item - Slack"), "JgSaw")
+        self.assertEqual(w("Sam (DM) - Sudo Sapient - Slack"), "Sudo Sapient")
+        self.assertEqual(w("Slack"), "")
+        self.assertEqual(w("Inbox - Google Chrome"), "")
 
     def test_app_without_a_search_shortcut_fails(self):
         (ok, _), fake = self._run(Command("search", "Notes", target="x"))
