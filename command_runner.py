@@ -12,8 +12,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from window_focus import (UiaSearchBox, chat_found, close_app, focus_app, focus_new, has_window, is_foreground, results_shown,
-                          sleep_pc, window_title, workspace_of)
+from window_focus import (UiaSearchBox, chat_choice, close_app, focus_app, focus_new, has_window, is_foreground,
+                          results_shown, sleep_pc, window_title, workspace_of)
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known, parse
 
 CHROME_STATE = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data" / "Local State"
@@ -28,6 +28,9 @@ FOCUS_BOX = {"whatsapp"}
 PRESS_ENTER = {"slack", "whatsapp"}
 CHECK_RESULTS = {"slack"}  # Enter only when the search drop-down lists a match
 BOX_WAIT_S, POLL_S, SWITCH_WAIT_S = 1.5, 0.05, 1.0
+ROW_MOVE_S = 0.25  # the highlight takes a moment to show in UI Automation (measured 0.4 s fine)
+MAX_ROWS = 12  # most Down presses to reach a listed chat
+CHATS_WAIT_S = 4.0  # WhatsApp can take seconds to list a query's chats; a slow list is not "no match"
 NONE_SETTLE_S = 0.15  # "nothing found" must hold this long: Slack lists "Search for:" first and its matches a moment later
 MAX_WORKSPACES = 9  # Slack: Ctrl+1 .. Ctrl+9 open the workspaces in sidebar order (measured: Ctrl+1 JgSaw, Ctrl+2 Sudo Sapient)
 NOTHING_TYPED = "Search box not found \u2014 nothing typed"
@@ -131,7 +134,7 @@ class _FocusLost(Exception):
 
 class PynputKeys:
     """Real key sender. One event per call, so the runner can check the window before each."""
-    _NAMES = {"ctrl", "alt", "shift", "enter", "esc", "backspace", "f13"}
+    _NAMES = {"ctrl", "alt", "shift", "enter", "esc", "backspace", "f13", "down"}
 
     def __init__(self, controller=None):
         from pynput import keyboard
@@ -340,7 +343,6 @@ class CommandRunner:
             self._box = UiaSearchBox()  # created on the worker thread that uses it
         k, box, target = self._keys, self._box, command.target
         query = target
-        first_word = False  # WhatsApp retry with the first word of the name
         slots: dict[int, str] = {}  # Ctrl+n -> workspace it opened (learned while switching)
         start = workspace_of(self._title(hwnd))
 
@@ -416,7 +418,7 @@ class CommandRunner:
             if name.casefold() in CHECK_RESULTS:
                 settled = lambda: results_shown(box.suggestions(hwnd), query)
             elif name.casefold() in FOCUS_BOX:
-                settled = lambda: chat_found(box.chats(hwnd), query)
+                settled = lambda: chat_choice(box.chats(hwnd), query)
             if settled:
                 last = [None, 0.0]  # the reading, and since when it has held
 
@@ -430,7 +432,7 @@ class CommandRunner:
                         last[:] = [reading, now]
                     return [reading] if now - last[1] >= (POLL_S if reading else NONE_SETTLE_S) - 1e-9 else None
 
-                shown = self._poll(steady)
+                shown = self._poll(steady, CHATS_WAIT_S if name.casefold() in FOCUS_BOX else BOX_WAIT_S)
                 if not shown and name.casefold() in FOCUS_BOX and len(query.split()) > 1:
                     shown = [False]  # WhatsApp lists near matches whose name lacks a word: treat as no match, try the first word
                 if not shown:  # the list never became this query's: can't tell, so send nothing
@@ -439,15 +441,25 @@ class CommandRunner:
                     if not (name.casefold() in FOCUS_BOX and len(query.split()) > 1):  # WhatsApp: Esc here drops the box's focus before the retry
                         send(k.tap, "esc")
                     return "none"
-                if first_word and shown[0] > 1:  # several chats start with that word: leave the list for the user
-                    return False, f"Several chats match {query} \u2014 pick one"
+                if name.casefold() in FOCUS_BOX:
+                    _, row, top = shown[0]
+                    if row is None:  # several chats match and none is the exact name: leave the list for the user
+                        return False, f"Several chats match {query} \u2014 pick one"
+                    if not top:  # the exact name is not the top row: arrow down to it, Enter only while it is highlighted
+                        for _ in range(MAX_ROWS):
+                            send(k.tap, "down")
+                            self._pause(ROW_MOVE_S)
+                            if box.focused_row(hwnd) == row:
+                                send(k.tap, "enter")
+                                return True, f"Searched {name} for {target}"
+                        return give_up(NOTHING_SENT)
             if name.casefold() in PRESS_ENTER:
                 if not typed():  # re-check right before Enter
                     return give_up(NOTHING_SENT)
                 send(k.tap, "enter")
 
         def go():
-            nonlocal query, first_word
+            nonlocal query
             if command.workspace and not switch(command.workspace):
                 return False, f"Couldn't switch {name} to {command.workspace} \u2014 nothing typed"
             outcome = look()
@@ -455,7 +467,7 @@ class CommandRunner:
             while outcome == "none" and not command.workspace and switch(None, seen):  # not here: try each other workspace
                 outcome = look()
             if outcome == "none" and name.casefold() in FOCUS_BOX and len(target.split()) > 1:
-                query, first_word = target.split()[0], True  # Whisper may spell a name unlike the chat ("Jigsaw" / "Jgsaw"): try its first word
+                query = target.split()[0]  # Whisper may spell a name unlike the chat ("Jigsaw" / "Jgsaw"): try its first word
                 outcome = look()
             if outcome == "none":
                 return False, f"{target} not found in {name} \u2014 nothing sent"

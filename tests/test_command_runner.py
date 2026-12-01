@@ -293,7 +293,7 @@ class FakeApp:
         self.events, self.front, self.lose_after, self.raise_on = [], [True], lose_after, raise_on
         self.shortcut, self.opens, self.stray, self.echo = shortcut, opens, stray, echo
         self.open, self.value, self.composer, self.selected, self.released = False, "", "", False, False
-        self.switched = []
+        self.switched, self.hl = [], 0
 
     def _log(self, event):
         if event == self.raise_on:
@@ -324,6 +324,10 @@ class FakeApp:
             self.value = ""
         if name == "esc":
             self.open = False
+        if name == "down":
+            self.hl += 1
+        if name == "enter" and self.hl:
+            self.entered_on = self.focused_row(HWND)
         if name == "enter" and self.value and self.calls < self.stale_chats:
             self.wrong_open = True  # Enter while WhatsApp still showed the old list
 
@@ -347,6 +351,10 @@ class FakeApp:
         if not found:
             return [window_focus.NO_CHATS]
         return ["Chats", *found, "Messages", f"{self.value} in a message"]
+
+    def focused_row(self, hwnd):  # the row Down has reached: 1st press = top chat row
+        rows = self.chat_names or []
+        return rows[self.hl - 1] if 0 < self.hl <= len(rows) else ""
 
     def find(self, hwnd):
         return "BOX" if self.open and hwnd == HWND else None
@@ -473,18 +481,52 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(fake.open)
         self.assertEqual(fake.composer, "")
 
-    def test_whatsapp_full_name_with_several_matches_still_opens_the_top_one(self):
-        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"),
-                                  chat_names=("Sam Globex 12:00", "Sam Globex Jr 11:00"))
-        self.assertTrue(ok)
-        self.assertEqual(fake.events.count(("tap", "enter")), 1)
-        self.assertEqual(self._typed(fake), "sam globex")
+    def test_whatsapp_full_name_with_several_matches_opens_none_and_says_so(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="sam globex"),
+                                       chat_names=("Sam Globex Jr 12:00", "Ann Sam Globex 11:00"))
+        self.assertEqual((ok, detail), (False, "Several chats match sam globex — pick one"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertNotIn(("tap", "down"), fake.events)
+        self.assertEqual(self._typed(fake), "sam globex")  # no first-word retry either
 
-    def test_whatsapp_single_word_with_several_matches_keeps_the_old_behavior(self):
-        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam"),
-                                  chat_names=("Sam A 12:00", "Sam B 11:00"))
+    def test_whatsapp_exact_name_below_the_top_row_is_opened_by_row_never_by_enter(self):
+        names = ("Ann Sam Globex 12:00 hi", "SamGlobex Yesterday Ann : yo", "Sam Globex x Corp 28/8/2026 added")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
+        self.assertTrue(ok)
+        self.assertEqual(fake.events.count(("tap", "down")), 2)
+        self.assertEqual((fake.events.count(("tap", "enter")), fake.entered_on), (1, names[1]))
+
+    def test_whatsapp_exact_name_in_the_top_row_uses_enter(self):
+        names = ("Sam Globex 12:00 hi", "Sam Globex x Corp 28/8/2026 added")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
         self.assertTrue(ok)
         self.assertEqual(fake.events.count(("tap", "enter")), 1)
+        self.assertNotIn(("tap", "down"), fake.events)
+
+    def test_whatsapp_two_chats_with_the_exact_name_do_not_pick_one(self):
+        names = ("Sam Globex 12:00 hi", "SamGlobex Yesterday yo")
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=names)
+        self.assertFalse(ok)
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_whatsapp_single_word_with_several_matches_opens_none(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="sam"),
+                                       chat_names=("Sam A 12:00", "Sam B 11:00"))
+        self.assertEqual((ok, detail), (False, "Several chats match sam — pick one"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+
+    def test_whatsapp_slow_list_is_waited_for_not_treated_as_no_match(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), stale_chats=50)  # ~2.5 s of old list
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex")  # no first-word retry
+        self.assertFalse(fake.wrong_open)
+
+    def test_chat_choice_reads_names_from_rows(self):
+        c, rows = window_focus.chat_choice, ["Chats", "JgSaw sudo sapient 2:06 pm You: x", "Sudosapient Yesterday Ann : Ya",
+                                             "Sudo Sapient x Taamul Yesterday You : y", "Messages", "Sudosapient 24/11/2026 z"]
+        self.assertEqual(c(rows, "sudo sapient"), (1, rows[2], False))
+        self.assertEqual(c(rows, "sapient"), (3, None, False))
+        self.assertEqual(c(["Chats", "Sam A 9:00"], "sam"), (1, "Sam A 9:00", True))
 
     def test_dropped_shortcut_types_nothing_and_presses_escape(self):
         # The review finding: shortcut lost -> the name went to the message box and Enter sent it.
