@@ -153,6 +153,14 @@ class CommandSinglePassTests(unittest.TestCase):
         commands.run.assert_called_once_with("CMD")
         paste.assert_not_called()
 
+    def test_close_and_sleep_sentences_are_parsed_too(self):
+        for text in ("Close Slack.", "Put my PC to sleep.", "Sleep mode.", "Make my laptop sleep."):
+            with self.subTest(text):
+                controller, _, _, paste, commands = self._make([text], "CMD")
+                controller.process_audio(Path("s.wav"))
+                commands.parse.assert_called_once_with(text)
+                paste.assert_not_called()
+
     def test_non_command_text_is_pasted_unchanged(self):
         controller, _, writer, paste, commands = self._make(["Open the door."], None)
         controller.process_audio(Path("s.wav"))

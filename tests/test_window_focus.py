@@ -101,6 +101,23 @@ class FocusNewTests(unittest.TestCase):
     def test_none_when_the_new_window_will_not_take_focus(self):
         self.assertIsNone(self._run([[5], [5, 9]], Mock(return_value=False))[0])
 
+class CloseAppTests(unittest.TestCase):
+    def test_posts_wm_close_to_each_window_and_counts_them(self):
+        with patch.object(window_focus, "list_windows", return_value=[4, 9]) as listed,                 patch.object(window_focus._user32, "PostMessageW") as post:
+            self.assertEqual(window_focus.close_app("WhatsApp"), 2)
+        listed.assert_called_once_with(None, "WhatsApp")
+        self.assertEqual([c.args for c in post.call_args_list], [(4, 0x10, 0, 0), (9, 0x10, 0, 0)])
+
+    def test_zero_when_no_window(self):
+        with patch.object(window_focus, "list_windows", return_value=[]):
+            self.assertEqual(window_focus.close_app("Slack"), 0)
+
+class SleepPcTests(unittest.TestCase):
+    def test_suspends_without_hibernating(self):
+        with patch.object(window_focus._powrprof, "SetSuspendState", return_value=1) as suspend:
+            self.assertTrue(window_focus.sleep_pc())
+        suspend.assert_called_once_with(False, False, False)
+
 
 if __name__ == "__main__":
     unittest.main()

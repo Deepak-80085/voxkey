@@ -12,8 +12,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from window_focus import (UiaSearchBox, chat_found, focus_app, focus_new, has_window, is_foreground, results_shown,
-                          window_title, workspace_of)
+from window_focus import (UiaSearchBox, chat_found, close_app, focus_app, focus_new, has_window, is_foreground, results_shown,
+                          sleep_pc, window_title, workspace_of)
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known, parse
 
 CHROME_STATE = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data" / "Local State"
@@ -236,10 +236,12 @@ class CommandRunner:
                  keys=None, in_front=is_foreground, pause=time.sleep, box=None, clock=time.monotonic,
                  new_window=focus_new, drive_root=drive_root, folder_roots=lambda: (), index_roots=None,
                  sites_provider=lambda: {}, chrome_state=read_chrome_state, chrome_path=find_chrome, known_provider=None,
-                 has_window=has_window, title=window_title):
+                 has_window=has_window, title=window_title, close=close_app, sleep=sleep_pc):
         self.logger = logger
         self._title = title
         self._has_window = has_window
+        self._close = close
+        self._sleep = sleep
         self.known = known or Known()
         self._known_provider = known_provider  # rebuilt on every command: new Chrome profiles and settings apply without restart
         self._chrome_state, self._chrome_path = chrome_state, chrome_path
@@ -307,6 +309,10 @@ class CommandRunner:
             return self._terminal(command)
         if command.kind == "site":
             return self._site(command)
+        if command.kind == "sleep":
+            return (True, "Going to sleep") if self._sleep() else (False, "Couldn't sleep the PC")
+        if command.kind == "close":
+            return (True, f"Closed {command.name}") if self._close(command.name) else (False, f"{command.name} isn't open")
         if command.kind != "app":
             return False, "Not supported yet"
         return self._open(command.name)[:2]

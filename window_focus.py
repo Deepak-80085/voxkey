@@ -22,11 +22,13 @@ WINDOWS = {
 }
 _user32 = ctypes.windll.user32
 _kernel32 = ctypes.windll.kernel32
+_powrprof = ctypes.windll.powrprof
 _user32.GetForegroundWindow.restype = wintypes.HWND
 _user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
 _user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 _user32.IsWindowVisible.argtypes = (wintypes.HWND,)
 _user32.IsIconic.argtypes = (wintypes.HWND,)
+_user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 _user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
 _user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
 _user32.BringWindowToTop.argtypes = (wintypes.HWND,)
@@ -153,6 +155,20 @@ def find_window(exe: str | None, title_word: str | None = None, area=_area) -> i
 def has_window(name: str) -> bool:
     exe, word = WINDOWS.get(name.casefold(), (f"{name.casefold()}.exe", None))
     return find_window(exe, word) is not None
+
+
+def close_app(name: str) -> int:
+    """Ask each of the app's windows to close, as its X button does (WM_CLOSE). How many windows were asked."""
+    exe, word = WINDOWS.get(name.casefold(), (f"{name.casefold()}.exe", None))
+    windows = list_windows(exe, word)
+    for hwnd in windows:
+        _user32.PostMessageW(hwnd, 0x10, 0, 0)
+    return len(windows)
+
+
+def sleep_pc() -> bool:
+    """Suspend (sleep) the PC now: SetSuspendState(bHibernate=False, bForce=False, bWakeupEventsDisabled=False)."""
+    return bool(_powrprof.SetSuspendState(False, False, False))
 
 
 def _poll(started: float, now: float) -> float:

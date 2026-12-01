@@ -12,7 +12,7 @@ from voxkey_events import EventBus, UiEvent
 from voxkey_runtime import AppState
 from writing_model import WritingModelUnavailable
 
-_OPEN = re.compile(r"\W*open\b", re.IGNORECASE)
+_OPEN = re.compile(r"\W*(?:open|close|put|make|turn|sleep)\b", re.IGNORECASE)  # first word of a command; the rules decide
 
 
 class VoxKeyController:

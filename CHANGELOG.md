@@ -5,6 +5,9 @@
 ### Added
 - Add voice commands: hold the hotkey and say "open ..." to open apps (Slack, T3 Code, Claude, ChatGPT, WhatsApp), search a channel, chat, or thread in Slack, WhatsApp, or T3 Code, and open Terminal in a drive or a folder found by name, optionally running Claude Code. Anything else types as before. Searches type only into a search box confirmed through UI Automation. Open built-in websites (YouTube, YouTube Music, GitHub, Gmail, Google Meet) or websites you save on **Personal memory → Websites** in a new Chrome window, in the Chrome profile picked by an account phrase ("my account", "Sam work account") or by `default_account`; profiles are found from Chrome's `Local State`. Settings, saved websites, and Chrome profiles are read on every command.
 
+- Voice command "close <app>" (for example "close Slack", "close the T3 Code app"): asks the app's window to close like its X button, so "save changes?" prompts still appear. Whole sentence and known apps only; never Chrome, Terminal, or VoxKey; shows "<App> isn't open" otherwise.
+- Voice command "put my PC to sleep" / "sleep mode": sleeps the PC at once. Whole sentence only; no shutdown or restart.
+
 ### Fixed
 - Voice commands: find WhatsApp's "WhatsApp Web" Chrome app window; hear "cloud code" and "plot code" as Claude Code; accept a spoken drive after the folder ("in voxkey which is in the E drive"); in Slack, search the other workspace when the open one has no match, and press Enter only when a match is listed.
 

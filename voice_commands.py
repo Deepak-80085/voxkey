@@ -42,7 +42,7 @@ class Known:
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # "app" | "search" | "site" | "terminal"
+    kind: str  # "app" | "search" | "site" | "terminal" | "close" | "sleep"
     name: str = ""
     target: str = ""
     workspace: str = ""
@@ -154,6 +154,14 @@ def parse(text: str, known: Known) -> Command | None:
     text = re.sub(r"^(\W*open\W+(?:(?:the|a|an|my)\W+)*)(?:cloud|plot)\s+code\b", r"\1Claude Code", text, flags=re.I)
     toks = re.findall(r"[a-z0-9]+|,", text.casefold())
     raw = [t for t in toks if t != ","]
+    if re.fullmatch(r"(?:(?:put|make) (?:(?:my|the) )?(?:pc|p c|computer|laptop) (?:to )?sleep|(?:turn on )?sleep mode)", " ".join(raw)):
+        return Command("sleep")
+    if raw[:1] == ["close"]:  # whole sentence "close [the] NAME [app]"; never a browser or terminal window
+        rest = _skip(toks[1:])
+        head = _head(rest, [a for a in known.apps if a.casefold() not in ("chrome", "terminal")])
+        if head and not _skip(rest[head[2]:]) and (head[0] >= _STRONG or rest[0][0] == _skip(_tokens(head[1]))[0][0]):
+            return Command("close", head[1])
+        return None
     if not raw or raw[0] != "open":
         return None
     rest = _skip(toks[1:])
