@@ -191,7 +191,7 @@ def parse(text: str, known: Known) -> Command | None:
         k = next((i for i, t in enumerate(more[:5]) if t in _KEYWORDS), 0)
         if target or lower not in _SEARCHABLE or not k or k != len(more) - 1:
             return None
-        return Command("search", name, target=" ".join(more[:k]))
+        return Command("search", name, target=" ".join(w for w in more[:k] if w != "s"))  # "Puneet's" -> puneet s -> puneet
     if tail and (tail[0] not in _CONNECT or not any(_known_word(t, known) for t in tail)):
         return None
     words = [t for t in pre + tail if t != ","]

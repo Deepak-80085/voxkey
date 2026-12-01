@@ -72,6 +72,19 @@ def results_shown(names, query: str) -> bool | None:
     return None if mine not in names else any(n != mine for n in names)
 
 
+NO_CHATS = "No chats, contacts or messages found"  # WhatsApp's own text when a search finds nothing (measured 2026-12)
+
+
+def chat_found(names, query: str) -> bool | None:
+    """WhatsApp search: [NO_CHATS] = nothing found; [top row] = found when it holds every word of the query;
+    None = the list is not for this query yet (right after typing it still shows the old list)."""
+    if NO_CHATS in names:
+        return False
+    return True if names and all(w in names[0].casefold() for w in query.casefold().split()) else None
+
+
+SECTIONS = ("Chats", "Contacts", "Messages", "Groups in common")  # heading rows between WhatsApp's search results
+
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -276,6 +289,39 @@ class UiaSearchBox:
         except Exception:
             pass
         return None
+
+    def focus(self, hwnd: int) -> None:
+        """Put keyboard focus in the window's search box (WhatsApp's Ctrl+Alt+/ no longer works inside its Chrome
+        app window, measured 2026-12; UI Automation SetFocus does). Never raises."""
+        try:
+            u, a = self.u, self.automation
+            boxes = a.ElementFromHandle(hwnd).FindAll(
+                u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, EDIT_TYPES[0]))
+            for i in range(boxes.Length):
+                e = boxes.GetElement(i)
+                aria = e.GetCurrentPropertyValue(u.UIA_AriaPropertiesPropertyId) or ""
+                # WhatsApp drops the box's label while it holds text (left from the last search): find it by its pane
+                if looks_like_search(e.CurrentControlType, e.CurrentName, e.CurrentHelpText, "", aria) or (
+                        "multiline=true" not in aria and "readonly=true" not in aria and self._in_whatsapp_side(e)):
+                    e.SetFocus()
+                    return
+        except Exception:
+            pass
+
+    def chats(self, hwnd: int) -> list[str]:
+        """WhatsApp's search results: [NO_CHATS] when it found nothing, else the name of the top result row."""
+        try:
+            u, a = self.u, self.automation
+            root = a.ElementFromHandle(hwnd)
+            if root.FindFirst(u.TreeScope_Descendants, a.CreatePropertyCondition(u.UIA_NamePropertyId, NO_CHATS)):
+                return [NO_CHATS]
+            rows = a.CreateAndCondition(a.CreatePropertyCondition(u.UIA_ControlTypePropertyId, 50029),
+                                        a.CreatePropertyCondition(u.UIA_AriaRolePropertyId, "row"))
+            found = root.FindAll(u.TreeScope_Descendants, rows)
+            names = (found.GetElement(i).CurrentName for i in range(min(found.Length, 8)))
+            return [n for n in names if n not in SECTIONS][:1]  # skip the "Chats" / "Messages" headings
+        except Exception:
+            return []
 
     def suggestions(self, hwnd: int) -> list[str]:
         """Names of the rows in Slack's search drop-down (UI Automation options of the autocomplete list)."""

@@ -12,7 +12,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from window_focus import (UiaSearchBox, focus_app, focus_new, has_window, is_foreground, results_shown,
+from window_focus import (UiaSearchBox, chat_found, focus_app, focus_new, has_window, is_foreground, results_shown,
                           window_title, workspace_of)
 from voice_commands import AMBIGUOUS, UNKNOWN, Command, Known, parse
 
@@ -20,8 +20,10 @@ CHROME_STATE = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / 
 # wt.exe is an app alias in WindowsApps; a process started without that folder on PATH (measured) can't find it by name.
 WT = shutil.which("wt.exe") or str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "wt.exe")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# app (lower case) -> shortcut that opens its search box (WhatsApp's box once showed a stray "/")
-SEARCH_KEYS = {"slack": ("ctrl", "k"), "t3 code": ("ctrl", "k"), "whatsapp": ("ctrl", "alt", "/")}
+# app (lower case) -> shortcut that opens its search box
+SEARCH_KEYS = {"slack": ("ctrl", "k"), "t3 code": ("ctrl", "k")}
+# WhatsApp: its Ctrl+Alt+/ no longer works in the Chrome app window (measured 2026-12), so UI Automation focuses the box
+FOCUS_BOX = {"whatsapp"}
 # Enter opens the top result. Not T3 Code: its Enter on no match made a "New thread"; it just shows results.
 PRESS_ENTER = {"slack", "whatsapp"}
 CHECK_RESULTS = {"slack"}  # Enter only when the search drop-down lists a match
@@ -320,7 +322,7 @@ class CommandRunner:
     def _search(self, command: Command) -> tuple[bool, str]:
         name = command.name
         shortcut = SEARCH_KEYS.get(name.casefold())
-        if not shortcut or not command.target:
+        if not (shortcut or name.casefold() in FOCUS_BOX) or not command.target:
             return False, f"Search in {name} not supported yet"
         ok, detail, hwnd = self._open(name)
         if not ok:
@@ -330,6 +332,7 @@ class CommandRunner:
         if self._box is None:
             self._box = UiaSearchBox()  # created on the worker thread that uses it
         k, box, target = self._keys, self._box, command.target
+        query = target
 
         def send(key_event, *args):
             if not self._in_front(hwnd):  # safety: no key goes out unless that exact window is in front
@@ -345,7 +348,7 @@ class CommandRunner:
             return False, detail
 
         def typed():
-            return box.same(hwnd, element) and text(element) == target.strip()
+            return box.same(hwnd, element) and text(element) == query.strip()
 
         def switch(want):
             """Ctrl+1, Ctrl+2 ... until Slack shows another workspace (the named one, if given)."""
@@ -363,7 +366,11 @@ class CommandRunner:
         def look():
             """Type the name into the search box. None = done; "none" = Slack found nothing (nothing sent);
             a (False, note) tuple = failed."""
-            send(k.chord, *shortcut)
+            settled = None
+            if shortcut:
+                send(k.chord, *shortcut)
+            else:
+                send(box.focus, hwnd)
             if not self._poll(lambda: box.find(hwnd)):
                 return give_up(NOTHING_TYPED)
             # Clear it even when it reads empty: WhatsApp's own "/" lands ~0.1 s after its box opens (measured).
@@ -374,16 +381,23 @@ class CommandRunner:
             element = self._poll(lambda: (found := box.find(hwnd)) and not text(found) and found)
             if not element:
                 return give_up(NOTHING_TYPED)
-            for char in target:
+            for char in query:
                 send(k.type_char, char)
             if not self._poll(typed):
                 return give_up(NOTHING_SENT)
             if name.casefold() in CHECK_RESULTS:
-                shown = self._poll(lambda: [s] if (s := results_shown(box.suggestions(hwnd), target)) is not None else None)
+                settled = lambda: results_shown(box.suggestions(hwnd), query)
+            elif name.casefold() in FOCUS_BOX:
+                settled = lambda: chat_found(box.chats(hwnd), query)
+            if settled:
+                shown = self._poll(lambda: [s] if (s := settled()) is not None else None)
+                if not shown and name.casefold() in FOCUS_BOX and len(query.split()) > 1:
+                    shown = [False]  # WhatsApp lists near matches whose name lacks a word: treat as no match, try the first word
                 if not shown:  # the list never became this query's: can't tell, so send nothing
                     return give_up(NOTHING_SENT)
                 if not shown[0]:
-                    send(k.tap, "esc")
+                    if not (name.casefold() in FOCUS_BOX and len(query.split()) > 1):  # WhatsApp: Esc here drops the box's focus before the retry
+                        send(k.tap, "esc")
                     return "none"
             if name.casefold() in PRESS_ENTER:
                 if not typed():  # re-check right before Enter
@@ -397,8 +411,11 @@ class CommandRunner:
             outcome = look()
             if outcome == "none" and not command.workspace:  # not in this workspace: try the other one
                 outcome = look() if switch(None) else "none"
+            if outcome == "none" and name.casefold() in FOCUS_BOX and len(target.split()) > 1:
+                query = target.split()[0]  # Whisper may spell a name unlike the chat ("Jigsaw" / "Jgsaw"): try its first word
+                outcome = look()
             if outcome == "none":
-                return False, f"{target} not found in Slack \u2014 nothing sent"
+                return False, f"{target} not found in {name} \u2014 nothing sent"
             if outcome:
                 return outcome
         except _FocusLost:

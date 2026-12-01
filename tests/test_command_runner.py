@@ -284,7 +284,9 @@ class FakeApp:
     The search box opens only when the right shortcut arrives; text typed while it is closed
     lands in the message box (`composer`), which is what the safety checks must prevent."""
     def __init__(self, shortcut=None, opens=True, stray="", lose_after=None, raise_on=None, echo=True,
-                 hits=None, workspaces=("A",), stale=False):
+                 hits=None, workspaces=("A",), stale=False, chat_names=None, near=False):
+        self.near = near  # WhatsApp lists the first chat as a near match even when a word is missing
+        self.chat_names = chat_names  # WhatsApp chats; None = every query finds one
         self.stale = stale  # the drop-down never shows this query's list
         self.hits, self.workspaces, self.current = hits, workspaces, 0  # hits: workspace index -> names it finds; None = finds all
         self.events, self.front, self.lose_after, self.raise_on = [], [True], lose_after, raise_on
@@ -324,6 +326,18 @@ class FakeApp:
         self.released = True
 
     # UI Automation side
+    def focus(self, hwnd):  # WhatsApp: UI Automation SetFocus opens the box; no shortcut exists
+        self._log(("focus",))
+        if self.opens and self.shortcut is None and hwnd == HWND:
+            self.open, self.value = True, self.stray
+
+    def chats(self, hwnd):
+        if not (self.open and hwnd == HWND):
+            return []
+        found = [n for n in self.chat_names or [self.value + " 12:00"]
+                 if self.near or all(w in n.casefold() for w in self.value.casefold().split())]
+        return found[:1] or [window_focus.NO_CHATS]
+
     def find(self, hwnd):
         return "BOX" if self.open and hwnd == HWND else None
 
@@ -346,7 +360,7 @@ class FakeApp:
 
 
 class SearchTests(unittest.TestCase):
-    SHORTCUTS = {"Slack": ("ctrl", "k"), "T3 Code": ("ctrl", "k"), "WhatsApp": ("ctrl", "alt", "/")}
+    SHORTCUTS = {"Slack": ("ctrl", "k"), "T3 Code": ("ctrl", "k")}
 
     def _run(self, command, focus_ok=True, front_at_start=True, **app):
         fake = FakeApp(shortcut=app.pop("shortcut", self.SHORTCUTS.get(command.name)), **app)
@@ -381,8 +395,7 @@ class SearchTests(unittest.TestCase):
     def test_whatsapp_clears_a_stray_slash_before_typing(self):
         (ok, _), fake = self._run(Command("search", "WhatsApp", target="Sam Globex"), stray="/")
         self.assertTrue(ok)
-        self.assertEqual(fake.events[:3], [("chord", "ctrl", "alt", "/"), ("chord", "ctrl", "a"),
-                                           ("tap", "backspace")])
+        self.assertEqual(fake.events[:3], [("focus",), ("chord", "ctrl", "a"), ("tap", "backspace")])
         self.assertEqual(fake.value, "Sam Globex")
         self.assertEqual(fake.events[-1], ("tap", "enter"))
 
@@ -391,6 +404,39 @@ class SearchTests(unittest.TestCase):
         _, fake = self._run(Command("search", "WhatsApp", target="Sam"))
         self.assertEqual(fake.events[1:3], [("chord", "ctrl", "a"), ("tap", "backspace")])
         self.assertEqual(self._typed(fake), "Sam")
+
+    def test_whatsapp_focuses_the_box_with_ui_automation_not_a_shortcut(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="Sam Globex"))
+        self.assertEqual((ok, detail), (True, "Searched WhatsApp for Sam Globex"))
+        self.assertEqual(fake.events[0], ("focus",))
+        self.assertFalse([e for e in fake.events if e[0] == "chord" and e[1:] != ("ctrl", "a")])
+        self.assertEqual((self._typed(fake), fake.events[-1], fake.composer), ("Sam Globex", ("tap", "enter"), ""))
+
+    def test_whatsapp_no_match_presses_enter_never(self):
+        (ok, detail), fake = self._run(Command("search", "WhatsApp", target="Zed Quux"), chat_names=("Sam Globex",))
+        self.assertEqual((ok, detail), (False, "Zed Quux not found in WhatsApp — nothing sent"))
+        self.assertNotIn(("tap", "enter"), fake.events)
+        self.assertEqual(fake.composer, "")
+
+    def test_whatsapp_tries_the_first_word_when_the_spelling_differs(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=("Sam Glbx 12:00",))
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex" + "sam")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+
+    def test_whatsapp_near_match_with_a_missing_word_is_not_opened_until_the_first_word_confirms(self):
+        (ok, _), fake = self._run(Command("search", "WhatsApp", target="sam globex"), chat_names=("Sam Glbx 12:00",),
+                                  near=True)
+        self.assertTrue(ok)
+        self.assertEqual(self._typed(fake), "sam globex" + "sam")
+        self.assertEqual(fake.events.count(("tap", "enter")), 1)
+        self.assertNotIn(("tap", "esc"), fake.events)  # Esc before the retry would drop WhatsApp's focus (measured)
+
+    def test_whatsapp_waits_for_the_list_of_this_query_before_enter(self):
+        self.assertIsNone(window_focus.chat_found(["Alex Roe 9:00"], "sam"))  # old list
+        self.assertTrue(window_focus.chat_found(["Sam Globex 9:00 hi"], "sam globex"))
+        self.assertFalse(window_focus.chat_found([window_focus.NO_CHATS], "sam"))
+        self.assertIsNone(window_focus.chat_found([], "sam"))
 
     def test_dropped_shortcut_types_nothing_and_presses_escape(self):
         # The review finding: shortcut lost -> the name went to the message box and Enter sent it.
